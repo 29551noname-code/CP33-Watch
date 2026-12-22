@@ -1,0 +1,846 @@
+"""CP33 local background monitor. App-owned Edge or Chrome profile."""
+import secrets,os,time,json,threading,subprocess
+from paths import command,VERSION
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import urlsplit
+from datetime import datetime
+from rules import (BASE,ROOT,END,URL,SHORT,NAMES,B,XM,TZ,Signal,Watch,DAYS,B_TARGETS,XM_TARGETS,
+                   b_status,xiaomang,eligible,channel,period,allowed,positive_stock)
+from report import stamp,update
+import ticket_order as order
+import stream
+from background import Browser, open_missing, deadline
+
+STOP=BASE/'STOP'
+OLD=BASE/'interrupt'
+POPUP_TAGS=frozenset({'b-check_label','xm-candidate','pending','stock-cpp','stock-trip','stock-qgm'})
+SOURCES=(ROOT/'sources.js').read_text(encoding='utf8')
+BJS=(ROOT/'bili.js').read_text(encoding='utf8')
+_probe=(ROOT/'return_state.js').read_text(encoding='utf8').strip()
+if not _probe.endswith(')()'):raise RuntimeError('Unexpected Xiaomang probe')
+XJS="""(()=>{const r="""+_probe[:-2]+'('+json.dumps(DAYS)+""");
+const p=document.querySelectorAll('.ticket-content-box .guide-box .right .btn');
+r.preset=p.length===1&&p[0].getClientRects().length>0&&p[0].innerText.trim()==='已设置';
+r.http=performance.getEntriesByType('navigation')[0]?.responseStatus||0;
+r.limited=[403,412,429].includes(r.http)||/操作频繁|请求过于频繁|访问过于频繁|访问频繁/.test(document.body?.innerText?.slice(0,260)||'');
+r.notice=document.querySelector('.ticket-sale .btn-subtitle')?.innerText.trim().slice(0,48)||'';
+return r;})()"""
+IDLE="""document.hidden && !document.querySelector('input:focus,textarea:focus,[contenteditable=true]:focus,.van-dialog,.van-popup--bottom,[role=alertdialog]')"""
+XTEXT={'delisted':'已下架 · 按钮不可用','disabled':'购买按钮不可用','restocking':'备货中',
+       'closed':'当前不可选','entry':'入口变化，两天票档待核对','selected':'选票框显示可选',
+       'login':'需要登录','blocked':'需要本人核验','schedule':'出现开售时间','unknown':'无法识别，已停止自动操作'}
+class Done(Exception):pass
+class Pause(Exception):pass
+class BadRead(Exception):pass
+
+def log(msg):
+    with (BASE/'events.log').open('a',encoding='utf8') as file:
+        print(stamp(),msg,file=file,flush=True)
+
+def popup(text,urgent=False,dry=False):
+    """A frozen GUI process may not have stdio. Verify a local acknowledgement."""
+    token=secrets.token_hex(12)
+    receipt=BASE/('notify-'+token)
+    try:
+        args=command('--alert',text,token)
+        if urgent:args.append('--payment')
+        if dry:args.append('--test-window')
+        child=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
+        until=time.monotonic()+6
+        while time.monotonic()<until:
+            if receipt.is_file():
+                receipt.unlink(missing_ok=True)
+                return True
+            if child.poll() is not None and not receipt.exists():break
+            time.sleep(.06)
+    except OSError:pass
+    return False
+
+def verify(h):
+    return bool(h and h.get('connected') and h.get('runtime')=='cp33-local' and h.get('isolated') is True)
+
+def mod(f):
+    return f.stat().st_mtime_ns if f.is_file() else 0
+
+def valid_label(v):
+    return isinstance(v,dict) and bool(v.get('state')) and isinstance(v.get('stamp'),int)
+
+def daily(k,down=False):
+    return period(k,datetime.now(TZ).hour,down)
+
+class Live:
+    def __init__(self,c,tabs,submit,db=BASE/'history.sqlite',*,authorization=None,recheck=None):
+        self.c,self.tabs,self.submit=c,tabs,submit
+        self.authorization,self.recheck=authorization,recheck
+        self.old=mod(OLD)
+        self.state=dict(phase='启动检查',automatic='等待核对' if submit else '只读模式',
+             orders='未核验',last_alert='暂无',sources={},pid=os.getpid())
+        self.db=Watch(str(db),120)
+        self.od=order.Order(c,log,self.check,orders_tab=tabs['orders'],viewer_tab=tabs['guideRoute'],days=DAYS)
+        self.state.update(days=list(DAYS),ticket_limit=1,version=VERSION)
+        self.od.progress=self.checkout_progress
+        self.tracking=False
+        self.receipt_checks=0
+        self.cashier=False
+        self.receipt_at=0
+        self.confirmed=''
+        self.continuing=False
+        self.target=tabs['xm']
+        self.held=False
+        self.end_now=False
+        self.hold_reason=''
+        self.next={k:0 for k in ['orders','xm','b','feed','qgm','trip','cpp']}
+        self.fail={}
+        self.b_unverified=0
+        self.b_last=''
+        self.stock_seen=set()
+        self.alerted={}
+        self.x_refresh=0
+        self.x_link=time.time()+900
+        self.x_old=None
+        self.x_ready=0
+        self.x_orders=0
+        self.x_entry=0
+        self.x_auto='等候核验'
+        self.x_recent=0
+        self.x_disabled=''
+        self.extra={}
+        self.started={}
+        self.reopened={}
+        self.jobs={}
+        self.restore_lock=threading.Lock()
+        self.pool=None
+        self.last_valid={}
+        self.local_dirty=False
+
+    def check(self):
+        if isinstance(self.c,Browser) and not self.c.pipe.alive:
+            self.state['note']='专用浏览器已断开，请重新启动 CP33 Watch'
+            raise Done()
+        if self.end_now or STOP.exists() or mod(OLD)!=self.old or time.time()>=END:raise Done()
+    def wait(self,delay):
+        until=time.monotonic()+delay
+        while True:
+            self.check()
+            left=until-time.monotonic()
+            if left<=0:return
+            time.sleep(min(.45,left))
+    def enabled(self):
+        return self.submit and (self.authorization is None or self.authorization.is_set())
+
+    def setup_step(self):
+        if self.tracking or self.held or order.LOCK.exists():return 'locked'
+        if not self.submit:return 'read'
+        if not self.x_orders or time.time()-self.x_orders>2100:return 'login'
+        if (self.fail.get('xm') or not order.valid_ref(self.od.reference) or
+                self.x_ready<=0 or time.time()-self.x_ready>=1800):return 'viewer'
+        return 'ready'
+
+    def save(self):
+        self.state.update(time=stamp(),epoch=time.time(),chosen_day=self.od.day,submit_enabled=self.enabled(),
+                          setup_step=self.setup_step(),setup_pending=self.submit and not self.enabled())
+        self.state['next']={k:(None if t==float('inf') else int(t)) for k,t in self.next.items()}
+        if self.x_refresh and self.next['xm']!=float('inf') and not self.fail.get('xm'):
+            self.state['next']['xm']=round(self.x_refresh,3)
+        if self.state['next']['b'] is not None:self.state['next']['b']=round(self.next['b'],3)
+        update(self.state)
+    def alert(self,tag,msg,period_s=900):
+        prev=self.alerted.get(tag)
+        if prev and prev[0]==msg and time.time()-prev[1]<period_s:return True
+        # Unknown pages, announcements, sale timers, verification/errors and
+        # an unconfirmed payment screen are panel-only, including on restart.
+        if tag not in POPUP_TAGS:
+            self.alerted[tag]=(msg,time.time())
+            log('静默记录 '+msg)
+            self.state['note']=stamp()+' '+msg
+            return True
+        log('提醒 '+msg)
+        self.state['last_alert']=stamp()+' '+msg
+        self.save()
+        if popup(msg,urgent=tag=='pending'):
+            self.alerted[tag]=(msg,time.time())
+            return True
+        log('桌面窗口未确认')
+        self.state['last_alert']+='（未确认桌面提醒）'
+        self.save()
+        return False
+    def record(self,k,msg,state='ok',link=None,increment=True):
+        source=self.state['sources']
+        prev=source.get(k,{})
+        count=prev.get('count',0)+int(increment)
+        if prev.get('text')!=msg or prev.get('state')!=state or (increment and (count<=3 or count%40==0)):
+            log(f'{NAMES[k]} [{count}] {msg}')
+        if k!='b' and prev.get('text')!=msg:self.alerted.pop('change-'+k,None)
+        source[k]={'time':stamp(),'count':count,'state':state,'text':msg,'link':link or URL[k]}
+        if increment:
+            now=time.time()
+            source[k]['last_ok']=stamp(now)
+            if k in self.last_valid:
+                source[k]['gap_s']=round(now-self.last_valid[k],2)
+            self.last_valid[k]=now
+        elif prev.get('last_ok'):
+            source[k]['last_ok']=prev['last_ok']
+            if 'gap_s' in prev:source[k]['gap_s']=prev['gap_s']
+        self.local_dirty=increment or prev.get('state')!=state or prev.get('text')!=msg
+    def health(self):
+        if not verify(self.c.health()):raise BadRead('CP33 专用浏览器连接中断')
+    def read(self,k,js,timeout=5):
+        self.check()
+        return self.c.evaluate(self.tabs[k],js,timeout=timeout)
+    def ensure(self,k):
+        d=self.c.info(self.tabs[k])
+        # Chrome sometimes drops a local tab-info lookup during a navigation.
+        # Retry only that read, never a site request, a click or an order.
+        if not d:
+            self.wait(.25)
+            self.health()
+            d=self.c.info(self.tabs[k])
+        if not d:raise BadRead('专用监测页未连接')
+        url=d.get('url','')
+        if allowed(k,url):return
+        u=urlsplit(url)
+        if u.hostname=='m.ecom.mgtv.com' and u.path=='/login':
+            raise Pause('小芒需要登录，请在 CP33 专用浏览器完成后返回原页')
+        if (k=='cpp' and u.scheme=='https' and u.netloc=='cp.allcpp.cn' and u.path=='/'
+                and self.read(k,"document.body?.innerText.includes('登录')") is True):
+            raise Pause('CPP 票页需登录，公告单独监测')
+        if 'login' in u.path or u.hostname in ('passport.bilibili.com','passport.ctrip.com'):
+            raise Pause(NAMES.get(k,'小芒')+'需要本人登录')
+        if k=='xm' and u.hostname=='m.ecom.mgtv.com' and u.path.startswith('/good-detail/'):
+            raise Pause('官方链接指向其他商品，暂停下单并核实活动')
+        raise Pause('专用标签页已切换，保留原页等待核对')
+    def background_page(self,k):
+        """Only restore missing observer tabs, never a payment/checkout or an active user's tab."""
+        if self.c.info(self.tabs[k]):return
+        with self.restore_lock:
+            self.check()
+            if order.LOCK.exists() or self.held or self.extra.get('checkout'):raise BadRead('监测页未连接，需先检查订单')
+            if self.reopened.get(k,0)>time.time():raise BadRead('监测页正在等待恢复')
+            self.health()
+            old=self.tabs[k]
+            if not open_missing(self.c,self.tabs,k,self.check):
+                if self.c.info(old):return
+                raise BadRead('专用监测页未连接')
+            self.reopened[k]=time.time()+300
+            if k=='xm':
+                self.target=self.tabs[k]
+                self.x_old=None
+                self.x_refresh=time.time()+daily('xm',True)
+            if k=='orders':self.od.orders=self.tabs[k]
+            if k=='guideRoute':self.od.viewer=self.tabs[k]
+            if k in ('xm','orders','guideRoute'):
+                self.od.reference=''
+                self.x_ready=0
+            log((NAMES.get(k) or '小芒核验页')+' · 已在后台重新打开')
+        for i in range(30):
+            self.wait(.35)
+            u=(self.c.info(self.tabs[k]) or {}).get('url','')
+            if u and u!='about:blank':break
+        self.ensure(k)
+        if self.read(k,'document.hidden && !document.hasFocus()') is not True:
+            raise Pause('新页面正在前台使用，暂停刷新')
+    def observe(self,target,signal,revision):
+        self.db.observe(target,signal,seen_s=int(time.time()),revision=int(revision))
+        # Dispatch based on the verified state. Never interpret text as permission to buy.
+        return [r for r in self.db.pending(int(time.time())) if r[1]==target.key()]
+    def post(self,k,notices,msg):
+        for ident,_,_,topic in notices:
+            if self.alert(k+'-'+topic,msg):
+                self.db.acknowledge(ident)
+    def ok(self,k):
+        self.fail.pop(k,None)
+        self.alerted.pop('fail-'+k,None)
+    def read_b(self):
+        self.ensure('b')
+        return self.read('b',BJS,timeout=12)
+    def bstep(self,d=None):
+        if d is None:d=self.read_b()
+        if not isinstance(d,dict):raise BadRead('无法读取票档')
+        if d.get('error')=='busy':raise Pause('购票页正在前台使用，切回后台后恢复')
+        if d.get('http') in (401,403,412,429) or d.get('error')=='challenge' or d.get('code') in (-352,-412,-509):
+            self.next['b']=float('inf')
+            raise Pause('平台限制访问或要求验证，已停止该来源的自动请求')
+        if d.get('http') or d.get('error'):raise BadRead('未取到公开项目状态')
+        # One project response carries two distinct screens. Never let an
+        # absent or stale first day obscure a valid second day.
+        rev=time.time_ns()//1000000
+        results={day:b_status(d,day) for day in DAYS}
+        reported={}
+        for day,(sig,line,_) in results.items():
+            events=self.observe(B_TARGETS[day],sig,rev)
+            if sig==Signal.LABEL:
+                reported[day]=[x for x in events if x[3]=='check_label']
+            if sig==Signal.CLOSED:self.alerted.pop('b-check_label',None)
+        fresh=d.get('freshFor',0)
+        if type(fresh) not in (int,float) or fresh<0:fresh=0
+        if all(result[0]==Signal.UNKNOWN for result in results.values()):
+            self.b_unverified+=1
+            previous=' · 上次核实为 '+self.b_last if self.b_last else ''
+            self.record('b','两天票档待复核'+previous,'attention',increment=False)
+            self.next['b']=time.time()+max(3 if self.b_unverified<3 else 30,fresh)
+            self.ok('b')
+            return
+        self.b_unverified=0
+        labels={day:(line.split(' · ')[-1] if sig!=Signal.UNKNOWN else '待复核')
+                for day,(sig,line,_) in results.items()}
+        line='　'.join(f'{day} 日{label}' for day,label in labels.items())
+        self.b_last=line
+        changes=[f'{day} 日 '+changed for day,(_,_,changed) in results.items() if changed]
+        partial=any(row[0]==Signal.UNKNOWN for row in results.values())
+        state='positive' if reported else ('attention' if partial or changes else 'ok')
+        target_s=daily('b')
+        self.record('b',line+' · 普通票 108 元',state,increment=not partial or bool(reported))
+        self.state['sources']['b'].update(target_s=target_s,days=labels)
+        self.ok('b')
+        self.next['b']=max(time.time()+fresh,deadline(self.started.get('b',time.time()),target_s))
+        notify=[day for day,events in reported.items() if events]
+        if notify:
+            detail='、'.join(f'{day} 日{labels[day]}' for day in notify)
+            if self.alert('b-check_label','B 站会员购 108 元普通票 '+detail+'。请在哔哩哔哩 App 核对余票。自行购买前请停止小芒自动提交。'):
+                for day in notify:
+                    for entry in reported[day]:self.db.acknowledge(entry[0])
+        if changes:self.alert('change-b','B 站会员购 '+'，'.join(changes),86400)
+    def read_other(self,k):
+        self.ensure(k)
+        js=SOURCES+'('+json.dumps(k)+')'
+        r=self.read(k,js)
+        if not isinstance(r,dict):raise BadRead('无法读取页面')
+        if r.get('error') in ('busy','challenge'):raise Pause('页面正在使用或需要验证，暂停刷新')
+        if self.state['sources'].get(k,{}).get('count') or r.get('error')=='read':
+            self.check()
+            if not self.c.navigate(self.tabs[k],URL[k]):raise BadRead('未能刷新活动页')
+            deadline=time.monotonic()+10
+            while True:
+                self.wait(.6)
+                self.ensure(k)
+                new=self.read(k,js)
+                if isinstance(new,dict) and new.get('stamp')!=r.get('stamp'):
+                    if new.get('error') in ('busy','challenge'):raise Pause('页面正在使用或需要验证，暂停刷新')
+                    if 'error' not in new:
+                        r=new
+                        break
+                if time.monotonic()>deadline:raise BadRead('未识别页面更新，未推断余票')
+        return r
+    def other(self,k,r=None):
+        if r is None:r=self.read_other(k)
+        rows=r.get('stocks',[r.get('stock')])
+        rows=[row for row in rows if isinstance(row,dict)] if isinstance(rows,list) else []
+        available={}
+        for day in DAYS:
+            entries=[row for row in rows if row.get('date')==f'2026-12-{day}']
+            if len(entries)!=1:continue
+            item={'stock':entries[0]}
+            if positive_stock(k,item):available[day]=entries[0]['status']
+            elif positive_stock(k,item,closed=True):
+                self.stock_seen.discard((k,day))
+                self.alerted.pop('stock-'+k,None)
+        if available:
+            msg='　'.join(f'{day} 日{label}' for day,label in available.items())+' · 普通票 108 元'
+            news,link='',URL[k]
+        else:msg,news,link=channel(k,r)
+        self.record(k,msg,'positive' if available else 'attention' if news else 'ok',link)
+        self.ok(k)
+        self.next[k]=deadline(self.started.get(k,time.time()),daily(k))
+        new_days=[day for day in available if (k,day) not in self.stock_seen]
+        if new_days:
+            if self.alert('stock-'+k,NAMES[k]+' '+msg+'。请打开官方平台核对，自行购买前先停止小芒自动提交。'):
+                self.stock_seen.update((k,day) for day in new_days)
+        if news:self.alert('change-'+k,NAMES[k]+' · '+news,86400*8)
+
+    def ordercheck(self,refresh=True):
+        self.ensure('orders')
+        if self.read('orders',IDLE) is not True:raise Pause('订单页在前台，等待切回后台')
+        try:
+            result=self.od.refresh(self.od.orders,'empty') if refresh else self.od.js(self.od.orders,'empty',wait=5)
+        except order.StopOrder:
+            self.ensure('orders')
+            raise BadRead('订单列表暂时无法刷新')
+        self.ensure('orders')
+        self.x_orders=0
+        if result=='empty':
+            self.x_orders=time.time()
+            self.state['orders']=stamp()+' · 全部订单为空'
+        elif result in ('existing','otherOrder'):
+            if result=='existing' and self.od.js(self.od.orders,'receipt',wait=1)=='pending':
+                self.follow_order('pending')
+                return
+            self.state['orders']='列表非空，已禁止自动提交'
+            self.held=True
+            self.hold_reason='订单非空，核实后才能继续'
+            self.alert('orders-used','小芒订单列表非空，已禁止自动提交，请查看小芒。')
+        elif result=='login':raise Pause('小芒需要登录，请在专用浏览器 完成')
+        else:raise BadRead('订单状态待核验')
+        self.next['orders']=time.time()+daily('orders')
+        self.ok('orders')
+        log('核验 '+self.state['orders'])
+    def xread(self,old=None):
+        deadline=time.monotonic()+12
+        while True:
+            self.ensure('xm')
+            r=self.read('xm',XJS)
+            if valid_label(r) and r['stamp']!=old and r.get('limited'):
+                self.next['xm']=float('inf')
+                raise Pause('小芒提示访问限制，已停止该来源的自动请求')
+            if valid_label(r) and r['stamp']!=old and r.get('http',0)>=500:
+                raise BadRead('小芒页面暂时无法访问')
+            if valid_label(r) and r['stamp']!=old and r['state']!='loading':
+                if not r.get('hidden'):raise Pause('商品页在前台，切到后台后恢复')
+                if r['state']=='blocked':raise Pause('小芒有弹窗、排队或验证，等待本人处理')
+                if r['state']=='login':raise Pause('小芒需要重新登录')
+                return r
+            if time.monotonic()>deadline:raise BadRead('小芒新页面未就绪')
+            self.wait(.2)
+
+    def xmload(self,d,via=False):
+        if not d['hidden'] or not d['idle']:raise Pause('页面正在使用，未刷新')
+        self.check()
+        if not self.c.navigate(self.target,SHORT if via else URL['xm']):raise BadRead('加载商品页失败')
+        if via:
+            self.x_link=time.time()+900
+            for _ in range(12):
+                if not (self.c.info(self.target) or {}).get('url','').startswith(SHORT):break
+                self.wait(.4)
+        r=self.xread(d['stamp'])
+        # The disabled button sometimes renders before the delisted banner.
+        if r['age']<2 and r.get('kind')=='disabled':
+            for _ in range(7):
+                self.wait(.2)
+                r=self.xread(d['stamp'])
+                if r.get('kind')!='disabled':break
+        if via:log('小芒官方短链仍指向已核实商品')
+        return r
+
+    def prepare(self,d):
+        if not self.submit:return '仅监测 · 当前不会提交订单'
+        if self.held:return self.hold_reason+' · 仅监测'
+        if order.LOCK.exists():
+            self.held=True
+            self.hold_reason='已有一次提交记录'
+            return self.hold_reason+' · 请先查单'
+        if d.get('kind')=='delisted':
+            self.od.reference=''
+            self.x_ready=0
+            return '小芒已下架，重新上架后核验预选人，哪天可买就选哪天'
+        if not d.get('preset'):
+            self.x_ready=0
+            self.od.reference=''
+            return '重开后需核对预选观演人，暂不能提交'
+        if not self.x_orders or time.time()-self.x_orders>2100:
+            return '订单列表待刷新，暂不能提交'
+        if not self.od.reference or time.time()-self.x_ready>=1800:
+            self.background_page('guideRoute')
+            self.ensure('guideRoute')
+            self.ensure('orders')
+            if self.x_ready<0 and time.time() < -self.x_ready:
+                return '观演人核对暂未通过'
+            try:
+                self.od.reference=''
+                self.od.precheck()
+                self.x_ready=self.x_orders=time.time()
+                self.next['orders']=time.time()+1800
+                self.state['orders']=stamp()+' · 预选人已核实，全部订单为空'
+            except order.StopOrder:
+                self.od.reference=''
+                self.x_ready=-(time.time()+60)
+                self.ensure('guideRoute')
+                self.ensure('orders')
+                return '未通过观演人与订单核验，不能自动提交'
+        if not self.enabled():return '核验通过 · 请回到向导确认是否启用自动提交'
+        return '小芒已就绪 · 任一天可买就提交 1 张，付款由你完成'
+
+    def acquire(self,d):
+        # Only the dedicated Xiaomang product can reach this path.
+        if (not self.enabled() or self.held or order.LOCK.exists() or not eligible(d)
+            or not order.valid_ref(self.od.reference) or not self.x_orders or
+            time.time()-self.x_orders>2100 or self.x_ready<=0 or time.time()-self.x_ready>=1800):
+            return False
+        self.check()
+        self.health()
+        self.ensure('orders')
+        self.ensure('guideRoute')
+        new=self.xread()
+        if not eligible(new) or d['stamp']!=new['stamp']:return False
+        self.state['automatic']='核对两天的可选场次、数量、总价与观演人。请勿同时提交。'
+        self.save()
+        self.check()
+        self.held=True
+        self.hold_reason='购票流程已开始，等待确认'
+        self.extra['checkout']=True
+        self.extra['opened_stamp']=new['stamp']
+        self.advance_checkout(start=True)
+        return True
+
+    def checkout_progress(self,stage):
+        self.state['checkout']=stage
+        self.state['automatic']={
+            'sku':'已打开购买入口，正在核对 26 日和 27 日普通票',
+            'review':'正在核对'+(f' {self.od.day} 日' if self.od.day else '')+'订单、观演人、1 张票及合计 108 元',
+            'submitted':'已点提交，正在查单。请勿再次提交。',
+            'uncertain':'未收到点击回执，正在查单。请勿再次提交。',
+            'cashier':'已出现收款或下单提示，请查看小芒。正在核实待付款订单。',
+            'rejected':'页面提示缺票或提交失败，正在查单。不会重复提交。'
+        }[stage]
+        if stage in ('submitted','uncertain','cashier','rejected'):
+            self.state['orders']='等待小芒订单列表确认'
+        self.save()
+        if stage=='cashier':
+            self.cashier=True
+            self.alert('cashier','小芒出现收款或下单提示。订单列表仍在核对，请勿重复提交。',86400)
+
+    def advance_checkout(self,start=False):
+        self.check()
+        self.next['xm']=float('inf')
+        try:
+            if not start:self.health()
+            outcome=self.od.attempt(self.target) if start else self.od.advance(self.target)
+        except Done:raise
+        except Exception as e:
+            self.continuing=False
+            if order.LOCK.exists():
+                self.follow_order('uncertain')
+                return
+            why=str(e) if isinstance(e,order.StopOrder) else '流程异常，请检查原购票页。'
+            self.hold_reason=why
+            self.state.update(checkout='review-needed',automatic='小芒需要本人核对 · '+why)
+            self.alert('xstop','小芒 '+why+' 已保留原页面，未自动提交。')
+            return
+        self.continuing=outcome=='waiting'
+        if self.continuing:
+            self.next['xm']=time.time()+.25
+            return
+        if order.LOCK.exists() or outcome=='pending':
+            self.follow_order(outcome)
+            return
+        if outcome in ('noDay','gone'):
+            self.state.update(checkout='',automatic='两天均未找到可选票档，未提交，继续监测')
+            self.record('xm','暂未查到可选日期或入口已关闭','ok',increment=False)
+            self.held=False
+            self.hold_reason=''
+            self.extra.pop('checkout',None)
+            self.x_entry=time.time()+daily('xm')
+            self.x_refresh=self.x_entry
+            self.next['xm']=self.x_entry
+            self.extra['reopen']=self.extra.pop('opened_stamp')
+            return
+        self.state['automatic']='未知购票状态，保留原页，请本人核对'
+        self.alert('xstop',self.state['automatic'])
+
+    def follow_order(self,result=None):
+        """Do not navigate the product/cashier tab. Only the separate order list may refresh."""
+        self.held=self.tracking=True
+        self.continuing=False
+        self.extra['checkout']=True
+        self.hold_reason='正在核对小芒订单，禁止重复提交'
+        self.next={k:float('inf') for k in self.next}
+        self.x_refresh=0
+        self.receipt_at=time.time()
+        self.state.update(checkout='checking',automatic='正在核对小芒订单，禁止重复提交',
+                          orders='待查单，尚未确认有票')
+        if result is not None:self.receipt_result(result)
+        else:
+            self.next['orders']=self.receipt_at
+            self.save()
+
+    def receipt_result(self,result):
+        self.receipt_checks+=1
+        day=self.od.day
+        if result in ('pending','paid','closed') and day not in DAYS:result='uncertain'
+        delay=(2,5,10,20,30,60)[min(self.receipt_checks-1,5)]
+        if result=='pending':
+            delay=15
+            if not self.confirmed:
+                self.confirmed='pending'
+                self.record('xm',f'已核实待付款 · {day} 日 108 元 × 1','positive',URL['orders'],increment=False)
+            self.state.update(checkout='pending',orders=stamp()+f' · 已核实 {day} 日 108 元 1 张待付款订单',
+                              automatic='请立即在小芒核对订单并付款。后台只查单，不会付款。')
+            if 'pending' not in self.alerted:
+                self.alert('pending',f'已在小芒订单列表核实 CP33 12 月 {day} 日 108 元 1 张待付款。请立即打开小芒订单，核对后自行付款，留意页面倒计时。',86400)
+        elif result in ('paid','closed'):
+            self.confirmed=result
+            status='已付款' if result=='paid' else '订单已取消、关闭或过期'
+            self.state.update(checkout=result,orders=stamp()+' · '+status,automatic='小芒显示'+status+'，不会重复提交。')
+            self.record('xm',status,'ok',URL['orders'],increment=False)
+            self.end_now=True
+        else:
+            label={'login':'需登录小芒','blocked':'平台要求验证或限制访问','busy':'订单页正在使用',
+                   'existing':'有订单，尚不能确认票种、数量或状态','empty':'列表暂未显示订单',
+                   'otherOrder':'未见匹配订单'}.get(result,'订单状态暂时无法确认')
+            if self.confirmed=='pending':label+='，请复核此前的待付款订单'
+            self.state.update(checkout='checking',orders=stamp()+' · '+label,
+                 automatic='已保留原页，正在查单。请勿重复提交。')
+            if result in ('login','blocked','busy'):delay=30
+            if (not self.cashier and self.receipt_checks==1) or result in ('login','blocked') or (
+                    self.receipt_checks>=3 and not self.confirmed and 'verify-order' not in self.alerted):
+                self.alert('verify-order','小芒'+label+'。请立即打开订单核对，后台会继续查单，不会重复提交或付款。',1800)
+        self.receipt_at=time.time()+delay
+        self.next['orders']=self.receipt_at
+        self.save()
+
+    def poll_receipt(self):
+        self.check()
+        result='uncertain'
+        try:
+            self.health()
+            if not self.cashier and not self.confirmed and self.receipt_checks<6 and order.LOCK.exists():
+                if self.od.js(self.target,'outcome')=='paymentPage':self.checkout_progress('cashier')
+            if not self.c.info(self.od.orders):
+                if self.reopened.get('orders',0)>time.time():raise BadRead()
+                if not open_missing(self.c,self.tabs,'orders',self.check):raise BadRead()
+                self.od.orders=self.tabs['orders']
+                self.reopened['orders']=time.time()+90
+                self.wait(.6)
+            # Never refresh a page in use or one that asks for verification.
+            if order.at(self.od.page(self.od.orders),'/login'):result='login'
+            elif order.isorders(self.od.page(self.od.orders)):
+                current=self.od.js(self.od.orders,'receipt')
+                if current in ('login','blocked'):result=current
+                elif self.read('orders',IDLE) is not True:result='busy'
+                else:result=self.od.refresh(self.od.orders,'receipt')
+        except Done:raise
+        except Exception as exc:
+            log('查单暂不可用 '+type(exc).__name__)
+        self.receipt_result(result)
+
+    def read_xm(self):
+        d=self.xread()
+        if self.extra.get('reopen'):
+            # A previously opened, unavailable SKU picker may be refreshed only if untouched.
+            if d['stamp']==self.extra['reopen'] and d['state']=='panel' and d['day']=='unavailable':
+                if self.read('xm',IDLE.replace(',.van-popup--bottom','')) is not True:
+                    raise Pause('当前选票页正在使用')
+                d=self.xmload({**d,'idle':True})
+            self.extra.pop('reopen',None)
+        if time.time()>=self.x_refresh and d['state']=='no_store' and d.get('idle'):
+            r=self.xread()
+            if r['stamp']==d['stamp'] and r['state']==d['state'] and r.get('idle'):
+                via=r.get('kind')=='delisted' and time.time()>=self.x_link
+                d=self.xmload(r,via)
+            else:d=r
+        return d
+    def xmstep(self,d=None):
+        if self.held and self.extra.get('checkout'):
+            self.next['xm']=float('inf')
+            return
+        if d is None:d=self.read_xm()
+        if self.x_old!=d['stamp']:
+            # Count the page load towards the period, without overlapping or catching up.
+            self.x_refresh=deadline(self.started.get('xm',time.time()),daily('xm',d.get('kind')=='delisted'))
+        sig=xiaomang(d)
+        day=d.get('date')
+        if sig==Signal.SELECTED and day not in DAYS:sig=Signal.UNKNOWN
+        notices=self.observe(XM_TARGETS.get(day,XM),sig,d['stamp'])
+        if sig in (Signal.CLOSED,Signal.DISABLED,Signal.DELISTED,Signal.RESTOCKING):
+            self.observe(XM_TARGETS[27],sig,d['stamp'])
+            self.alerted.pop('xm-candidate',None)
+        line=XTEXT.get(sig.value,'页面需核对')
+        if sig==Signal.SELECTED:line=f'{day} 日普通票 108 元 · '+line
+        if sig==Signal.SCHEDULE and d.get('notice'):line+=' · '+d['notice']
+        self.record('xm',line,'attention' if sig in (Signal.UNKNOWN,Signal.SCHEDULE,Signal.ENTRY,Signal.SELECTED) else 'ok',
+                    increment=self.x_old!=d['stamp'])
+        self.x_old=d['stamp']
+        self.ok('xm')
+        self.next['xm']=time.time()+(.4 if d['state']=='no_store' else 1)
+        if self.x_refresh>time.time():self.next['xm']=min(self.next['xm'],self.x_refresh)
+        if sig==Signal.UNKNOWN:
+            self.state['automatic']='小芒页面变化，不能提交'
+            self.alert('change-xm','小芒页面出现未识别变化，请在专用浏览器核对。')
+            return
+        if d['state']=='panel' or not d['idle']:
+            self.state['automatic']='选票页已打开，等待本人核对'
+            self.post('xm',notices,'小芒 '+line+'，尚未下单，请核对。')
+            return
+        self.state['automatic']=self.prepare(d)
+        if sig==Signal.DELISTED:
+            self.alerted.pop('preset',None)
+        elif self.submit and not self.held and (not d.get('preset') or not self.od.reference):
+            self.alert('preset','小芒已不再显示下架。'+self.state['automatic']+'，请在商品页核实实名预选。',1800)
+        if d['state']=='entry' and time.time()>=self.x_entry:
+            if self.acquire(d):
+                if self.held:self.extra['checkout']=True
+                return
+        if notices:
+            self.post('xm',notices,'小芒 '+line+'。'+self.state['automatic'])
+        elif d['state'] in ('entry','possible') and time.time()>=self.x_refresh and not eligible(d):
+            # Only refresh an idle entry after a notification and never a selection or checkout.
+            self.x_refresh=time.time()+daily('xm')
+            latest=self.xread()
+            if latest['state']==d['state'] and not eligible(latest) and latest.get('idle') and latest['stamp']==d['stamp']:
+                self.xmload(latest)
+                self.next['xm']=time.time()
+
+    def issue(self,k,why,paused=False):
+        n=self.fail[k]=self.fail.get(k,0)+1
+        if self.next[k]!=float('inf'):
+            delay=25 if paused else min(600,max(30,daily(k))*(2**min(n-1,4)))
+            # Cold start can finish before the order list renders. Re-read the same
+            # hidden page once, without a navigation or a submission retry.
+            if (k=='orders' and n==1 and not paused and why=='订单状态待核验'
+                    and self.reopened.get('orders',0)>time.time()+15):
+                delay=5
+            self.next[k]=time.time()+delay
+        if k=='orders':
+            self.x_orders=0
+            self.state['orders']=why
+            self.state['automatic']='小芒订单核验中断，暂不能提交'
+        else:
+            self.record(k,why,'error',increment=False)
+        if k=='b':
+            for target in B_TARGETS.values():self.observe(target,Signal.UNKNOWN,time.time_ns()//1000000)
+        if k=='xm':self.state['automatic']='小芒操作暂停 · '+why
+        if ('前台' not in why and '正在使用' not in why) and (paused or n>=3):
+            self.alert('fail-'+k,NAMES.get(k,'小芒')+' · '+why+'。请检查 CP33 专用浏览器。',1800)
+    def cycle(self,k):
+        self.check()
+        self.health()
+        if k=='orders':self.ordercheck()
+        elif k=='b':self.bstep()
+        elif k=='xm':self.xmstep()
+        else:self.other(k)
+
+    def pull(self,k):
+        # Only independent observation pages run concurrently. One in-flight read per source.
+        self.check()
+        self.health()
+        if k=='b':r=self.read_b()
+        elif k=='xm':r=self.read_xm()
+        else:r=self.read_other(k)
+        if not isinstance(r,dict):raise BadRead('未读取到有效页面')
+        return r
+
+    def schedule(self,k):
+        """Commit results, update SQLite, check orders and perform any checkout only on this thread."""
+        if self.tracking:return False
+        if self.continuing:
+            if k=='xm':
+                self.advance_checkout()
+                return True
+            if k=='orders':return False
+        if k in self.jobs:
+            if not self.jobs[k].done():return False
+            r=self.jobs.pop(k).result()
+            self.check()
+            if k=='b':self.bstep(r)
+            elif k=='xm':self.xmstep(r)
+            else:self.other(k,r)
+            return True
+        if k=='xm' and self.held and self.extra.get('checkout'):
+            self.next[k]=float('inf')
+            return True
+        if k=='orders' or k in self.fail:
+            self.background_page(k)
+        if k=='orders':
+            self.health()
+            self.ordercheck(refresh=not self.reopened.get('orders',0)>time.time())
+            return True
+        self.started[k]=time.time()
+        self.jobs[k]=self.pool.submit(self.pull,k)
+        return False
+
+    def run(self):
+        mode='允许小芒单次待付款提交' if self.enabled() else '等待向导确认' if self.submit else '只读'
+        log('开始 PID '+str(os.getpid())+'，'+mode+'，最晚至 12 月 25 日 23:59:59')
+        self.pool=ThreadPoolExecutor(max_workers=6,thread_name_prefix='cp33-read')
+        try:
+            self.state['phase']='监测中'
+            if order.LOCK.exists():
+                log('检测到已有提交记录，只恢复查单')
+                self.follow_order()
+            self.save()
+            if not self.submit and not self.tracking:
+                self.next['orders']=float('inf')
+                self.state['orders']='仅监测，不读取个人订单'
+            # Open the guide from prepare() only after the order-list login succeeds.
+            for k in ('orders','xm','b','feed','qgm','trip','cpp'):
+                if not self.submit and k=='orders':continue
+                if self.tracking:break
+                self.check()
+                try:self.background_page(k)
+                except (BadRead,Pause) as e:self.issue(k,str(e),isinstance(e,Pause))
+            self.save()
+            last_save=time.time()
+            while True:
+                self.check()
+                if order.LOCK.exists() and not self.tracking:self.follow_order()
+                if self.recheck is not None and self.recheck.is_set():
+                    self.recheck.clear()
+                    if self.submit and not self.held and not self.tracking and not self.continuing:
+                        # A local guide click may advance a pending read, never a platform block.
+                        if not self.x_orders and self.next['orders']!=float('inf'):
+                            self.next['orders']=time.time()
+                        if self.next['xm']!=float('inf'):
+                            self.next['xm']=time.time()
+                            if self.x_ready<0:self.x_ready=0
+                        self.save()
+                if self.tracking:
+                    if time.time()>=self.receipt_at:
+                        self.poll_receipt()
+                        last_save=time.time()
+                    elif time.time()-last_save>=4:
+                        self.save()
+                        last_save=time.time()
+                    self.wait(min(1,max(.05,self.receipt_at-time.time())))
+                    continue
+                for k in sorted(self.next,key=self.next.get):
+                    if self.tracking or order.LOCK.exists():break
+                    if k not in self.jobs and time.time()<self.next[k]:continue
+                    self.check()
+                    self.local_dirty=False
+                    try:
+                        if not self.schedule(k):continue
+                    except Pause as e:self.issue(k,str(e),True)
+                    except BadRead as e:self.issue(k,str(e))
+                    except Done:raise
+                    except Exception as e:
+                        if order.LOCK.exists():
+                            self.follow_order('uncertain')
+                        elif k=='xm' and self.held:
+                            self.state['automatic']='下单流程中断，请先查单，禁止重复提交'
+                            self.state['orders']='订单状态未确认'
+                            self.alert('exception','小芒下单流程异常，请立即查看小芒订单。已停止自动提交。')
+                            self.next['xm']=float('inf')
+                        else:self.issue(k,'读取异常 '+type(e).__name__)
+                    if self.end_now:raise Done()
+                    if self.tracking or order.LOCK.exists():break
+                    if k!='xm' or self.local_dirty or self.fail.get(k) or self.held or time.time()-last_save>4:
+                        self.save()
+                        last_save=time.time()
+                if time.time()-last_save>5:
+                    self.save()
+                    last_save=time.time()
+                self.wait(.10 if self.jobs else min(.3,max(.03,min(self.next.values())-time.time())))
+        except Done:
+            if self.confirmed in ('paid','closed'):
+                self.state['phase']='查单完成'
+            elif self.tracking or order.LOCK.exists():
+                self.state['phase']='已停止 · 需要查单'
+                self.state['automatic']='请及时查看小芒订单，自动查单已结束。'
+            else:
+                self.state['phase']='已停止'
+                self.state['automatic']='监测及自动提交均已停止'
+            self.save()
+            log(self.state['phase'])
+            self.pool.shutdown(wait=True,cancel_futures=True)
+            if not order.LOCK.exists() and not self.held:self.cleanup()
+        finally:
+            self.pool.shutdown(wait=True,cancel_futures=True)
+            self.db.close()
+            if isinstance(self.c,Browser):self.c.dispose()
+
+    def cleanup(self):
+        # Only hidden tabs owned by this run, excluding login, active pages or checkout.
+        try:self.health()
+        except Exception:return
+        closed=set()
+        for k,t in self.tabs.items():
+            try:
+                self.ensure(k)
+                if self.c.evaluate(t,IDLE,timeout=3) is not True:continue
+                if k=='xm':
+                    d=self.c.evaluate(t,XJS,timeout=3) or {}
+                    if d.get('state')!='no_store' or not d.get('idle'):continue
+                if self.c.close_tab(t):closed.add(t)
+            except Exception:continue
+        active={d.get('targetId') for d in self.c.targets()}
+        log('确认已关闭本次闲置页 '+str(len(closed-active)))

@@ -1,0 +1,106 @@
+"""Local-only tests for background operation and per-source scheduling."""
+import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock,patch
+from concurrent.futures import Future
+import watch as w
+from background import Browser,open_missing,deadline
+from rules import URL,period
+from test_live import bmodel
+
+class Background(unittest.TestCase):
+    def test_guide_login_parameters_are_not_replayed(self):
+        c=Mock()
+        c.info.return_value={'url':URL['guideRoute']+'&from=login'}
+        c.evaluate.side_effect=[101,205,'a'*64]
+        order=w.order.Order(c,Mock(),Mock(),days=(26,27))
+        self.assertEqual(order.refresh('viewer','reference'),'a'*64)
+        c.navigate.assert_called_once_with('viewer',URL['guideRoute'])
+    def test_reject_unrelated_guide(self):
+        c=Mock()
+        order=w.order.Order(c,Mock(),Mock(),days=(26,27))
+        for url in (URL['guideRoute'].replace('1096','1000'),URL['guideRoute']+'&act_id=',
+                    URL['guideRoute'].replace('279514','0'),URL['guideRoute']+'&goods_id=279514'):
+            c.info.return_value={'url':url}
+            with self.assertRaises(w.order.StopOrder):order.refresh('viewer','reference')
+        c.navigate.assert_not_called()
+        c.evaluate.assert_not_called()
+    def test_cpp_redirect_has_separate_login_state(self):
+        c=Mock()
+        c.info.return_value={'url':'https://cp.allcpp.cn/'}
+        c.evaluate.return_value=True
+        job=w.Live(c,{k:k for k in URL},False,':memory:')
+        try:
+            with patch.object(job,'check'),self.assertRaisesRegex(w.Pause,'CPP 票页需登录'):
+                job.ensure('cpp')
+        finally:job.db.close()
+    def test_all_hours(self):
+        for hour in range(24):
+            self.assertEqual([period(k,hour) for k in ('xm','b','feed','qgm','cpp','trip','orders')],[1,.89,30,60,60,60,1800])
+            self.assertEqual(period('xm',hour,True),1)
+    def test_bili_target_and_minimum_rest(self):
+        self.assertAlmostEqual(deadline(100,period('b'),100.19),100.89)
+        self.assertGreaterEqual(deadline(100,period('b'),102),102.5)
+    def test_one_second_schedule(self):
+        self.assertEqual(deadline(100,1,100.25),101)
+        self.assertGreater(deadline(100,1,103),103)
+    def test_no_backlog(self):
+        self.assertEqual(deadline(100,5,101),105)
+        self.assertGreater(deadline(100,5,120),120)
+    def test_locked_out_of_foreground(self):
+        c=object.__new__(Browser)
+        with self.assertRaises(ValueError):c.new_tab(URL['b'],background=False)
+        c.evaluate=Mock(return_value=False)
+        c._get_ok=Mock()
+        self.assertFalse(c.navigate('a',URL['xm']))
+        c._get_ok.assert_not_called()
+    def test_missing_tab_only(self):
+        c=Mock()
+        c.targets.return_value=[]
+        tabs={'b':'old'}
+        save=Mock()
+        self.assertFalse(open_missing(c,tabs,'b',Mock(),save))
+        c.targets.return_value=[{'targetId':'old'}]
+        self.assertFalse(open_missing(c,tabs,'b',Mock(),save))
+        c.new_tab.assert_not_called()
+        c.targets.return_value=[{'targetId':'different'}]
+        c.new_tab.return_value='bg'
+        self.assertTrue(open_missing(c,tabs,'b',Mock(),save))
+        c.new_tab.assert_called_once_with(URL['b'],background=True)
+        self.assertEqual(tabs['b'],'bg')
+        save.assert_called_once()
+    def test_stop_prevents_tab_restore(self):
+        c=Mock()
+        check=Mock(side_effect=w.Done)
+        with self.assertRaises(w.Done):open_missing(c,{'b':'old'},'b',check)
+        c.new_tab.assert_not_called()
+    def test_slow_source_does_not_block_bili_or_spawn_duplicate(self):
+        c=Mock()
+        tabs={k:k for k in URL}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(w,'log'),patch.object(w,'update'),patch.object(w,'popup'):
+            job=w.Live(c,tabs,False,Path(tmp)/'fake.sqlite')
+            job.pool=Mock()
+            xm,b=Future(),Future()
+            job.pool.submit.side_effect=[xm,b]
+            try:
+                self.assertFalse(job.schedule('xm'))
+                self.assertFalse(job.schedule('b'))
+                self.assertFalse(job.schedule('xm'))
+                self.assertEqual(job.pool.submit.call_count,2)
+                b.set_result(bmodel())
+                self.assertTrue(job.schedule('b'))
+                self.assertEqual(job.state['sources']['b']['count'],1)
+                self.assertEqual(list(job.jobs),['xm'])
+                self.assertFalse(job.schedule('xm'))
+            finally:job.db.close()
+    def test_no_unsafe_rebinding_after_checkout(self):
+        c=Mock()
+        c.info.return_value=None
+        job=w.Live(c,{k:k for k in URL},True,':memory:')
+        try:
+            job.held=True
+            with self.assertRaises(w.BadRead):job.background_page('xm')
+            c.new_tab.assert_not_called()
+        finally:job.db.close()
+if __name__=='__main__':unittest.main()

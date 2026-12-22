@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CP33 · 实时余票监测</title>
+<link rel="icon" href="data:,">
+<style>
+:root{font-family:"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;font-size:14px;line-height:1.55;color:#142e32;background:#f2f6f5;font-variant-numeric:tabular-nums;--green:#006756;--soft:#58716f;--danger:#b6481b}
+*{box-sizing:border-box}body{margin:0}main{max-width:1050px;margin:0 auto;padding:clamp(14px,3.6vw,40px)}
+.flex,.sheethead,footer,.bar,header,.stream{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin-bottom:18px}h1,h2,p{margin:0}h1{font-size:21px;letter-spacing:-.5px}h2{font-size:16px}
+header svg{width:32px;color:var(--green)}.bar{gap:10px}.clock{text-align:right;color:var(--soft);font-size:12px;white-space:nowrap}
+#now{color:#142e32;font:600 19px/1.2 Consolas,monospace;margin-left:8px}
+.ticket{display:flex;justify-content:space-between;background:#103f3d;border-radius:17px;position:relative;overflow:hidden;color:#fff}
+.info{padding:22px 26px;align-self:center}.eyebrow{font-weight:600;color:#b1e8d2;letter-spacing:.7px;font-size:13px}
+.name{font-size:clamp(21px,3vw,28px);font-weight:680;margin:6px 0}
+#auto{color:#dbedea;font-size:14px}
+.stub{min-width:151px;position:relative;padding:15px 25px;display:grid;place-content:center;text-align:center;border-left:1px dashed #7ca59e;background:#18554e}
+.stub:before,.stub:after{content:"";width:17px;height:17px;border-radius:100%;position:absolute;left:-9px;top:-9px;background:#f2f6f5}
+.stub:after{top:auto;bottom:-9px}.stub strong{font:bold 34px/1.3 "Segoe UI",sans-serif;color:#ceffad}.stub span{font-size:12px;color:#def6eb;letter-spacing:2px}
+.pill{display:inline-flex;align-items:center;gap:7px;background:#e2f6ed;color:#00614d;font-size:12px;padding:4px 11px;border-radius:18px;font-weight:650;white-space:nowrap}
+.pill:before{content:"";width:7px;height:7px;border-radius:50%;background:#0c976c;box-shadow:0 0 0 3px #cbecdf}
+.pill.warm,#warning{color:#9b4310;background:#fff0dd}.pill.warm:before{background:#e97722;box-shadow:0 0 0 3px #ffdec6}
+#warning{margin:12px 0;padding:10px 14px;border-radius:10px}
+section{background:white;border:1px solid #dce6e3;border-radius:16px;margin-top:16px;overflow:hidden}
+.sheethead{padding:16px 20px} .stream{justify-content:flex-start;gap:10px;flex-wrap:wrap}#beat{color:var(--soft);font-size:12px}
+.row{display:grid;grid-template-columns:minmax(134px,1fr) minmax(193px,2.1fr) 95px 88px 68px;align-items:center;gap:10px;padding:15px 20px;border-top:1px solid #e9efed}
+.columns{color:var(--soft);background:#f7f9f9;font-size:12px;padding-top:10px;padding-bottom:10px}
+.chan{font-weight:650}a{color:#0a6256;text-decoration:none}a:hover{text-decoration:underline}
+.chan a:after{content:" ↗";font-size:12px;opacity:.68}.detail{overflow-wrap:anywhere}
+.error .detail,.attention .detail,.delay{color:var(--danger);font-weight:600}.positive .detail{color:#007050;font-weight:bold}.positive{background:#e7fff1}
+.right{text-align:right}.when,.next,.num{font-variant-numeric:tabular-nums;font-family:Consolas,"Microsoft YaHei UI",monospace}.when{color:#526764}.next{color:#006756;font-weight:600}.num{color:#4e6763}
+@keyframes flash{0%{background:#d6f6e3}100%{background:transparent}}.flash{animation:flash 1.4s ease-out}
+.notes{padding:13px 20px}.notes>div{display:flex;gap:16px;padding:6px 0;align-items:baseline}
+.notes strong{min-width:7.2em;font-size:13px}#lastalert{word-break:break-word}
+.path{display:flex;gap:6px;flex-wrap:wrap;padding:4px 0 11px}
+.path span{flex:1;text-align:center;font-size:13px;background:#f1f5f5;color:#5e716e;padding:8px 3px;border-radius:7px;white-space:nowrap}
+.path .done{color:#126949;background:#dff5eb}.path .now{background:#164842;color:#fff}
+#action{background:#fff5dd;border:1px solid #f2d390;padding:12px 16px;line-height:1.6;border-radius:10px;margin:12px 0;color:#734006}
+#action a{color:inherit;font-weight:bold}#nextOrder{font-size:12px;color:#526764}
+footer{color:var(--soft);font-size:12px;margin:15px 2px;flex-wrap:wrap;gap:5px}footer p{width:100%}
+@media(max-width:785px){
+ .row{grid-template-columns:1fr auto auto auto;gap:5px 14px;padding:12px 16px}
+ .columns{display:none}.chan{grid-column:1/3;grid-row:1}.detail{grid-column:1/-1;grid-row:2}
+ .when,.next,.num{font-size:12px}.when{grid-row:3;grid-column:1/3;text-align:left}
+ .num{grid-row:3;grid-column:3/5}.next{grid-row:1;grid-column:3/5}
+ .when:before{content:'上次成功 '}.next:before{content:'下次检查 '}.num:after{content:' 次有效读取'}
+ .sheethead{border-bottom:1px solid #edf1ef;flex-wrap:wrap;gap:5px;padding:13px 16px}
+ .info{padding:18px}.stub{min-width:105px;padding:13px}.stub strong{font-size:28px}
+}
+@media(max-width:500px){
+ main{padding:12px}.info{padding:14px}.eyebrow{font-size:11px}.name{font-size:18px}#auto{font-size:12px}
+ .stub{min-width:78px;padding:10px}.stub strong{font-size:21px}.stub span{font-size:10px;letter-spacing:1px}
+ .clock span{display:none}h1{font-size:16px}header{margin:6px 0 13px}header svg{width:26px}
+ #now{font-size:15px;margin-left:0}.notes{padding:10px 14px}.notes strong{min-width:5.8em}.notes>div{gap:8px;font-size:13px}
+}
+@media(prefers-reduced-motion:reduce){.flash{animation:none}}
+</style>
+<main>
+<header><div class="bar"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"><path d="M3 6h26v7a3 3 0 0 0 0 6v7H3v-7a3 3 0 0 0 0-6z"/><path d="M20 7v18" stroke-dasharray="3 3"/><path d="M8 16h3l2-4 2 8 2-4h1"/></svg><h1>CP33 · 余票监测</h1></div><div class="clock"><span>北京时间</span><time id="now">--:--:--</time></div></header>
+<div class="ticket"><div class="info"><div class="eyebrow">上海　 /　 国家会展中心</div><div class="name" id="targetDay">12 月 26 日或 27 日　普通票</div><p id="auto">正在连接监测进程…</p></div><div class="stub"><strong>¥108</strong><span id="limit">任选一天 · 共 1 张</span></div></div>
+<p id="warning" role="alert" hidden></p>
+<div id="action" role="alert" hidden><span id="actionText"></span>　<a href="https://m.ecom.mgtv.com/order-list" target="_blank" rel="noopener noreferrer">查看小芒订单 ↗</a></div>
+<section class="notes">
+<div><strong>小芒购票模式</strong><span id="mode" style="color:#076955;font-weight:650"></span><span id="checkoutStage" aria-live="polite">连接中</span></div>
+<nav class="path" aria-label="小芒自动购票进度"><span>等待上架</span><span id="choose">选可买日</span><span>核对订单</span><span>提交查单</span><span>待付款</span></nav>
+<div><strong>小芒订单</strong><span id="orders">待核验</span></div>
+<div id="nextOrder"></div>
+</section>
+<section>
+<div class="sheethead"><div class="stream"><h2>渠道状态</h2><span id="live" class="pill warm">连接中</span></div><span id="beat"></span></div>
+<div class="row columns"><span>官方渠道</span><span>最新结果</span><span class="right">上次成功</span><span class="right">下次检查</span><span class="right">有效读取</span></div>
+<div id="rows"></div>
+</section>
+<section class="notes"><div><strong>最近弹窗</strong><span id="lastalert">暂无</span></div>
+<div><strong>静默记录</strong><span id="note">暂无</span></div></section>
+<footer><span id="id"></span><span>计划截止　2026-12-25 23:59:59</span><p>启用自动提交后，小芒任一天可买就选 1 张，两天都有优先 26 日。付款由你完成。其他平台只提醒。</p>
+<p>仅在目标票档可买或小芒订单待付款时弹窗。开售预告、验证提示和读取异常只在面板显示。自行购票前请先在控制台停止监测并核对小芒订单。</p></footer>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const names={b:'B 站会员购',xm:'小芒',feed:'CPP 公告',cpp:'CPP 购票',qgm:'奇谷米',trip:'携程'};
+const sources={},file=location.protocol==='file:';
+const beijing=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+let data,online=false,seen=0;
+for(const [key,name] of Object.entries(names)){
+ const row=document.createElement('div');row.className='row';row.id='source-'+key;
+ row.innerHTML='<div class="chan"><a target="_blank" rel="noopener noreferrer"></a></div><div class="detail">等候检查</div><div class="when right">—</div><div class="next right">—</div><div class="num right">0</div>';
+ const a=row.querySelector('a');a.textContent=name;
+ const [,detail,when,next,num]=row.children;
+ sources[key]={row,a,detail,when,next,num};
+ el('rows').append(row);
+}
+const put=(node,v)=>{if(node.textContent!==String(v))node.textContent=v};
+function tick(){
+ const now=Date.now()/1000;
+ put(el('now'),beijing.format(new Date()));
+ const stale=!data||now-data.epoch>90;
+ const ended=data&&data.phase!=='监测中';
+ const bad=data?Object.values(data.sources).filter(r=>r.state==='error').length:0;
+ const active=online&&!stale&&!ended;
+ el('live').classList.toggle('warm',!active||bad>0);
+ put(el('live'),ended?data.phase:!online?'正在重连':stale?'数据过期':bad?bad+' 项异常':'实时更新中');
+ const warn=ended?'监测已暂停，以下为最后一次记录。':!online?'等待本机监测进程，当前信息可能已过期。':stale?'监测进程已超过 90 秒未报告状态，请检查专用浏览器。':bad?'存在读取异常。请按上次成功时间判断信息是否仍然有效。':'';
+ el('warning').hidden=!warn;put(el('warning'),warn);
+ if(!data)return;
+ const stage=data.checkout||'';
+ put(el('mode'),!active?'未实时连接':stage&&['submitted','uncertain','checking','cashier','pending','paid','closed','rejected'].includes(stage)?'只查单':data.setup_pending?'等待向导确认':data.submit_enabled?'自动提交 1 张':'只监测');
+ const status={sku:'正在选票',review:'核对观演人、票数与金额',submitted:'已点击提交，等待回执',uncertain:'提交结果待核实',cashier:'出现收款或下单提示，正在查单',rejected:'页面提示失败，核实订单中',checking:'查单中，尚未确认待付款',pending:'已核实待付款',paid:'已付款',closed:'订单已失效','review-needed':'请本人核对原页'};
+ put(el('checkoutStage'),!active?'最后记录，当前未实时更新':status[stage]||data.automatic);
+ const step=({sku:1,review:2,submitted:3,uncertain:3,cashier:3,rejected:3,checking:3,pending:4,paid:5})[stage]??(stage?-1:0);
+ [...document.querySelectorAll('.path span')].forEach((s,i)=>s.className=active&&step>=0?(i<step?'done':i===step?'now':''):'');
+ el('action').hidden=!stage||['sku','review','closed','paid'].includes(stage);
+ put(el('actionText'),!active?'当前状态可能已过期，请在小芒核对。':stage==='pending'?'请现在核对并付款，留意小芒显示的付款期限。':'请打开小芒核对，勿重复提交。');
+ const orderDue=data.next?.orders;
+ put(el('nextOrder'),active&&orderDue&&step>=3?'后台只查单 · '+(orderDue>now?Math.ceil(orderDue-now)+' 秒后再次核对':'正在核对'):'');
+ put(el('beat'),'进程更新 '+data.time.slice(-8)+' · '+Math.max(0,Math.floor(now-data.epoch))+' 秒前');
+ for(const [k,c] of Object.entries(sources)){
+   const due=data.next?.[k],s=Math.ceil(due-now);
+   const txt=!active?'—':due===null?'已暂停':!due?'等待中':s<=0?(s < -45?'待复核':'检查中'):s>59?Math.floor(s/60)+'分'+String(s%60).padStart(2,'0')+'秒':s+' 秒';
+   put(c.next,txt);
+ }
+}
+window.cp33Update=d=>{
+ online=true;seen=Date.now();
+ if(data?.epoch===d.epoch)return;
+ for(const [k,c] of Object.entries(sources)){
+  const r=d.sources[k]||{},prev=data?.sources?.[k];
+  if(r.link&&/^https:\/\//.test(r.link))c.a.href=r.link;
+  c.row.className='row '+(r.state||'');
+  put(c.detail,r.text||'等候首轮检查');
+  put(c.when,r.last_ok?.slice(-8)||'—');c.when.title=r.last_ok||'尚无成功记录';
+  put(c.num,r.count||0);
+  c.num.title=r.gap_s?'最近两次成功读取间隔 '+r.gap_s+' 秒':'等待第二次读取';
+  if(prev&&r.text!==prev.text)c.row.classList.add('flash');
+ }
+ data=d;
+ const chosen=[26,27].includes(d.chosen_day)?d.chosen_day:null;
+ const both=d.days?.join(',')==='26,27';
+ put(el('targetDay'),chosen?'12 月 '+chosen+' 日　普通票':both?'12 月 26 日或 27 日　普通票':'12 月 26 日　普通票');
+ put(el('limit'),chosen?'DAY '+(chosen-25)+' · 1 张':both?'任选一天 · 共 1 张':'DAY 1 · 1 张');
+ put(el('choose'),chosen?'已选 '+chosen+' 日':both?'选可买日':'选 26 日');
+ put(el('auto'),d.automatic);put(el('orders'),d.orders);put(el('lastalert'),d.last_alert);
+ put(el('note'),d.note||'暂无');
+ put(el('id'),'CP33 Watch '+(d.version||'')+'  ·  本机进程 '+d.pid+'  ·  '+(file?'文件同步':'本机实时推送'));
+ tick();
+};
+if(!file){
+ const feed=new EventSource('/events');
+ feed.onmessage=ev=>window.cp33Update(JSON.parse(ev.data));
+ feed.onerror=()=>{online=false;tick()};
+}else{
+ let busy=false;
+ function load(){
+  if(busy)return;
+  busy=true;
+  const js=document.createElement('script');
+  js.onload=js.onerror=()=>{busy=false;js.remove()};
+  js.src='./panel-data.js?t='+Date.now();document.head.append(js);
+  if(seen&&Date.now()-seen>4000)online=false;
+ }
+ load();setInterval(load,1000);
+}
+setInterval(tick,500);tick();
+</script></html>
