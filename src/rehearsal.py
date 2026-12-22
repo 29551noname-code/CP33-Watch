@@ -30,6 +30,8 @@ NOTICE="""<div id="shade" class="van-overlay" style="position:fixed;inset:0;opac
 <div class="notice-modal-wrap"><div class="title">实名制观演</div><div class="subinfo">
 1.本活动需要实名制购票及入场。<br>2.观演请本人携带购票时填写证件验证入场。<br>3.购票完成后观演人信息不可更改，门票不可转让。
 </div><div class="sure-btn confirm-btn">知道了</div></div></div>"""
+CONFIRM='<h2>确认订单</h2><div>2026上海动漫文化博览会</div><div>12月26日 day1 普通票</div><div>¥108 ×1</div><div>观演人：测试甲</div><div>身份证：11*************22</div><div>合计 ￥108.00</div>'
+SUBMIT='<button class="submit-btn">提交订单</button>'
 SCRIPT="""<script>
 const app=document.getElementById('app');
 window.stats={entry:0,day:0,confirm:0,submit:0,pay:0};
@@ -59,7 +61,7 @@ document.querySelector('#go').onclick=()=>{
    app.innerHTML='正在加载确认页…';
    setTimeout(()=>{
     history.pushState(null,'','/order-confirm');document.title='确认订单';
-    app.innerHTML='<h2>确认订单</h2><div>2026上海动漫文化博览会</div><div>12月26日 day1 普通票</div><div>¥108 ×1</div><div>观演人：测试甲</div><div>身份证：11*************22</div><div>合计 ￥108.00</div><button class="submit-btn">提交订单</button>';
+    app.innerHTML='DEMO_CONFIRM';
     document.querySelector('.submit-btn').onclick=()=>{
      stats.submit++;history.pushState(null,'','/payment');document.title='模拟收银台';
      app.innerHTML='<h2>模拟收银台</h2><p>2026上海动漫文化博览会</p><p>12 月 26 日　普通票 × 1</p><h2>待付款　¥108.00</h2><button id="pay">立即支付</button><p><small>仅测试页面跳转，不连接小芒或支付渠道。</small></p>';
@@ -69,7 +71,7 @@ document.querySelector('#go').onclick=()=>{
  };
  },1700);
 };
-</script>"""
+</script>""".replace('DEMO_CONFIRM',CONFIRM+SUBMIT)
 LIST="""<div class="order-list-header"><div class="tab-items"><span class="tab-item active">全部</span></div></div>
 <div class="order-list-content">%s</div>"""
 PENDING="""<div class="order-item"><h2>待付款</h2><div>2026上海动漫文化博览会</div><div>12月26日 day1 普通票 ×1</div><b>合计 ¥108.00</b></div>
@@ -186,6 +188,33 @@ def check_product_styles(c,tab,job):
     assert job.xread()['state']=='entry'
     return True
 
+def check_order_guards(c,job):
+    """Only a fresh localhost fixture, after the original end-to-end assertions."""
+    assert isinstance(c,LocalOnly) and job.od.day==26
+    tab=c.new_tab(w.URL['xm'])
+    assert c.local_url(tab)==c.here+'/good-detail/279514'
+    def show(html):
+        c.evaluate(tab,"document.getElementById('app').innerHTML="+json.dumps(html))
+    c.evaluate(tab,"""history.replaceState(null,'','/order-confirm');document.title='确认订单';
+        window.guardClicks=0;document.addEventListener('click',()=>window.guardClicks++,true)""")
+    show(CONFIRM+SUBMIT)
+    assert job.od.js(tab,'review')=='verified'
+    for html in (CONFIRM+'<button><span>提交订单</span><span>并付款</span></button>',
+                 CONFIRM+'<button aria-label="立即支付">提交订单</button>',
+                 CONFIRM+'<form action="/payment">'+SUBMIT+'</form>',
+                 CONFIRM+'<div class="btn"><span class="submit-btn">提交订单</span><span>并支付</span></div>',
+                 CONFIRM.replace('普通票','专场票')+SUBMIT,
+                 CONFIRM.replace('普通票','')+SUBMIT):
+        show(html)
+        assert job.od.js(tab,'submit') in ('blocked','handoff','mismatch')
+    assert c.evaluate(tab,'window.guardClicks')==0
+    c.evaluate(tab,"history.replaceState(null,'','/order-list')")
+    for html in (PENDING.replace('普通票','专场票'),PENDING.replace('普通票',''),
+                 '<div>2026上海动漫文化博览会 12月26日普通票</div><div>其他商品 待付款 ¥108 ×1</div>'):
+        show(LIST%html)
+        assert job.od.js(tab,'receipt')=='existing'
+    return True
+
 def run(day, kind="auto"):
     if not __debug__:raise RuntimeError("Self-test requires assertions")
     with ThreadingHTTPServer(('127.0.0.1',0),Pages) as srv,TrialDirectory(prefix='CP33-sim-') as d,ExitStack() as stack:
@@ -262,8 +291,9 @@ def run(day, kind="auto"):
         assert counts==dict(entry=1,day=1,confirm=1,submit=1,pay=0)
         assert srv.reads==4 and job.confirmed=='pending'
         assert not job.acquire(dict(state='entry',kind='buy',idle=True,preset=True,hidden=True,stamp=4))
+        guards=check_order_guards(c,job) if day==26 else None
         result=dict(mode='本地模拟，不代表真实订单',available=[26,27] if day==26 else [27],chosen_day=day,time=w.stamp(),steps=steps,waiting_cycles=waits,
-          receipt=['empty','empty','pending','pending'],counts=counts,urgent_reminder=True,reading_continues=True,
+          receipt=['empty','empty','pending','pending'],counts=counts,urgent_reminder=True,reading_continues=True,order_guards=guards,
           clicks_before_approval=0,stock_styles=styles,informational_notice=c.evaluate(tabs['xm'],'window.notices'))
     print(json.dumps(result,ensure_ascii=False))
     return result

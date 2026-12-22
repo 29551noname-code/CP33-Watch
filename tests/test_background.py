@@ -19,6 +19,39 @@ class Background(unittest.TestCase):
             trial.cleanup()
             self.assertEqual(clean.call_count,2)
             wait.assert_called_once_with(.1)
+    def test_trial_retry_scoped_to_own_profile(self):
+        trial=TrialDirectory()
+        self.addCleanup(trial.cleanup)
+        error=PermissionError('file busy')
+        error.winerror=5
+        error.filename=str(Path(trial.name)/'profile-edge'/'Default'/'sample')
+        with patch.object(tempfile.TemporaryDirectory,'cleanup',side_effect=[error,None]) as clean,patch('background.time.sleep'):
+            trial.cleanup()
+            self.assertEqual(clean.call_count,2)
+        error.filename=str(Path(trial.name)/'unrelated'/'sample')
+        with patch.object(tempfile.TemporaryDirectory,'cleanup',side_effect=error),patch('background.time.sleep') as wait:
+            with self.assertRaises(PermissionError):trial.cleanup()
+            wait.assert_not_called()
+    def test_normal_profile_is_never_closed_or_waited_for(self):
+        c=Browser.__new__(Browser)
+        c.trial=None
+        c.process=Mock()
+        c.pipe=Mock()
+        c.dispose()
+        c.pipe.close.assert_called_once()
+        c.pipe.call.assert_not_called()
+        c.process.wait.assert_not_called()
+    def test_slow_trial_process_is_not_reported_as_success(self):
+        import subprocess
+        from background import BrowserError
+        c=Browser.__new__(Browser)
+        c.trial='synthetic'
+        c.process=Mock()
+        c.process.wait.side_effect=subprocess.TimeoutExpired('test',18)
+        c.pipe=Mock()
+        with self.assertRaises(BrowserError):c.dispose()
+        c.pipe.close.assert_called_once()
+        c.process.wait.assert_called_once_with(timeout=18)
     def test_trial_cleanup_reports_permanent_errors(self):
         error=OSError('access denied')
         error.winerror=5

@@ -18,12 +18,19 @@ class BrowserError(RuntimeError):
 class TrialDirectory(TemporaryDirectory):
     """Edge may still be releasing profile databases after its main process exits."""
     def cleanup(self):
-        for delay in (.10,.25,.5,1.,2.,None):
+        # On slower Windows machines, the profile databases can remain open
+        # after the launcher exits. Never apply this policy to a live profile.
+        for delay in (.10,.4,1.,3.,6.,None):
             try:
                 return super().cleanup()
             except OSError as exc:
-                if delay is None or getattr(exc,'winerror',None) not in (32,33,145):
-                    raise
+                code=getattr(exc,'winerror',None)
+                busy=code in (32,33,145)
+                if code==5 and exc.filename:
+                    target=Path(exc.filename).resolve()
+                    root=Path(self.name).resolve()
+                    busy=any(target.is_relative_to(root/sub) for sub in ('profile-edge','profile-chrome'))
+                if delay is None or not busy:raise
                 time.sleep(delay)
 
 def installed():
@@ -244,11 +251,13 @@ class Browser:
         return bool(ok)
 
     def dispose(self):
-        if self.trial and self.process:
-            if self.pipe.alive:self.pipe.call('Browser.close',timeout=3)
-            try:self.process.wait(timeout=6)
-            except subprocess.TimeoutExpired:pass
+        if self.trial and self.process and self.pipe.alive:
+            self.pipe.call('Browser.close',timeout=3)
         self.pipe.close()
+        if self.trial and self.process:
+            try:self.process.wait(timeout=18)
+            except subprocess.TimeoutExpired:
+                raise BrowserError('本机模拟浏览器未按时退出，请稍候重试自检或换一个浏览器。') from None
 
 def open_missing(c,tabs,k,check,save=None):
     check()

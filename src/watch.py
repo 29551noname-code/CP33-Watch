@@ -9,6 +9,7 @@ from rules import (BASE,ROOT,END,URL,SHORT,NAMES,B,XM,TZ,Signal,Watch,DAYS,B_TAR
                    b_status,xiaomang,eligible,channel,period,allowed,positive_stock)
 from report import stamp,update
 import ticket_order as order
+import bulletin
 import stream
 from background import Browser, open_missing, deadline
 
@@ -21,6 +22,8 @@ _probe=(ROOT/'return_state.js').read_text(encoding='utf8').strip()
 if not _probe.endswith(')()'):raise RuntimeError('Unexpected Xiaomang probe')
 ACK_NOTICE=_probe[:-2]+'('+json.dumps(DAYS)+',__CP33_STAMP__)'
 XM_ENTRY_MAX_AGE=45
+SIDE_TICKETS=frozenset({'qgm','trip','cpp'})
+LOCAL_CHECK_S=3
 XJS="""(()=>{const r="""+_probe[:-2]+'('+json.dumps(DAYS)+""");
 const p=document.querySelectorAll('.ticket-content-box .guide-box .right .btn');
 r.preset=p.length===1&&p[0].getClientRects().length>0&&p[0].innerText.trim()==='已设置';
@@ -93,11 +96,16 @@ class Live:
         self.held=False
         self.end_now=False
         self.hold_reason=''
-        self.next={k:0 for k in ['orders','xm','b','feed','qgm','trip','cpp']}
+        self.next={k:0 for k in ['orders','xm','b','feed','qgm','trip','cpp','organizer']}
         self.fail={}
         self.b_unverified=0
         self.b_last=''
         self.stock_seen=set()
+        self.page_stamp={}
+        self.page_due={}
+        self.verified_stamp={}
+        self.verified_pages={}
+        self.page_rows={}
         self.alerted={}
         self.x_refresh=0
         self.x_link=time.time()+900
@@ -146,6 +154,9 @@ class Live:
         self.state['next']={k:(None if t==float('inf') else int(t)) for k,t in self.next.items()}
         if self.x_refresh and self.next['xm']!=float('inf') and not self.fail.get('xm'):
             self.state['next']['xm']=round(self.x_refresh,3)
+        for k,due in self.page_due.items():
+            if self.next[k]!=float('inf') and k not in self.fail:
+                self.state['next'][k]=round(due,3)
         if self.state['next']['b'] is not None:self.state['next']['b']=round(self.next['b'],3)
         update(self.state)
     def alert(self,tag,msg,period_s=900):
@@ -210,6 +221,8 @@ class Live:
         if (k=='cpp' and u.scheme=='https' and u.netloc=='cp.allcpp.cn' and u.path=='/'
                 and self.read(k,"document.body?.innerText.includes('登录')") is True):
             raise Pause('CPP 票页需登录，公告单独监测')
+        if k in ('qgm','trip') and ('login' in u.path.lower() or u.hostname=='passport.ctrip.com'):
+            raise Pause('公开页面需要登录，库存未知。无需在本程序登录，请在官方 App 核对')
         if 'login' in u.path or u.hostname in ('passport.bilibili.com','passport.ctrip.com'):
             raise Pause(NAMES.get(k,'小芒')+'需要本人登录')
         if k=='xm' and u.hostname=='m.ecom.mgtv.com' and u.path.startswith('/good-detail/'):
@@ -307,49 +320,113 @@ class Live:
                     for entry in reported[day]:self.db.acknowledge(entry[0])
         if changes:self.alert('change-b','B 站会员购 '+'，'.join(changes),86400)
     def read_other(self,k):
-        self.ensure(k)
         js=SOURCES+'('+json.dumps(k)+')'
-        r=self.read(k,js)
-        if not isinstance(r,dict):raise BadRead('无法读取页面')
-        if r.get('error') in ('busy','challenge'):raise Pause('页面正在使用或需要验证，暂停刷新')
-        if self.state['sources'].get(k,{}).get('count') or r.get('error')=='read':
+        def snapshot():
+            self.ensure(k)
+            item=self.read(k,js)
+            if not isinstance(item,dict):raise BadRead('无法读取页面')
+            if item.get('error') in ('busy','challenge'):
+                raise Pause('页面正在使用或需要验证，暂停刷新')
+            if type(item.get('stamp')) is not int or item['stamp']<=0:
+                raise BadRead('网页缺少加载标识，无法核实是否为新页面')
+            return item
+
+        r=snapshot()
+        side=k in SIDE_TICKETS
+        if side and k not in self.fail:
+            # Read the same rendered page locally between network refreshes.
+            # A late ticket row is actionable without opening another page.
+            if (self.page_stamp.get(k)==r.get('stamp') and
+                    time.time()<self.page_due.get(k,0) and r.get('age',0)<daily(k)):
+                return r
+            # At the refresh boundary, deliver a just-rendered row once before reloading.
+            if (r.get('stocks') and r.get('age',0)<daily(k)+2 and k in self.page_stamp
+                    and self.page_stamp[k]==r.get('stamp') and r['stocks']!=self.page_rows.get(k)):
+                return r
+            if r.get('error')=='service' and k not in self.page_stamp and r.get('age',0)<daily(k):return r
+        previous=self.state['sources'].get(k,{})
+        refresh=(previous.get('count') or r.get('error') or k in self.fail or
+                 (side and r.get('age',0)>=daily(k)))
+        old=None
+        if refresh:
             self.check()
             if not self.c.navigate(self.tabs[k],URL[k]):raise BadRead('未能刷新活动页')
-            deadline=time.monotonic()+10
-            while True:
-                self.wait(.6)
-                self.ensure(k)
-                new=self.read(k,js)
-                if isinstance(new,dict) and new.get('stamp')!=r.get('stamp'):
-                    if new.get('error') in ('busy','challenge'):raise Pause('页面正在使用或需要验证，暂停刷新')
-                    if 'error' not in new:
-                        r=new
-                        break
-                if time.monotonic()>deadline:raise BadRead('未识别页面更新，未推断余票')
-        return r
+            old=r['stamp']
+            self.wait(.6)
+            r=snapshot()
+        until=time.monotonic()+12
+        while True:
+            if old is None or r['stamp']>old:
+                if r.get('error')=='service':return r
+                if not r.get('error'):
+                    # The CTA on Ctrip may precede a booking error or real ticket rows.
+                    # Never delay a concrete stock reading for the generic button.
+                    if not side or r.get('stocks') or r.get('age',99)>=(6 if k=='trip' else 2):
+                        return r
+            if time.monotonic()>=until:raise BadRead('未识别页面更新，未推断余票')
+            self.wait(.6)
+            r=snapshot()
+
     def other(self,k,r=None):
+        if k=='organizer':
+            # This fixed public announcement never constitutes evidence of inventory.
+            if r is None:r=self.read_bulletin()
+            if r.get('verified') is True:
+                self.record(k,'第二波预约 · 12 月 23 日 18:00，公告已核对','ok',bulletin.URL)
+            elif r.get('verified') is False:
+                self.record(k,'公告内容已变化，请打开主办方原文核对','attention',bulletin.URL)
+            else:raise BadRead('未能核实主办方公告，请查看原文')
+            self.state['sources'][k]['verified']=r['verified']
+            self.ok(k)
+            self.next[k]=time.time()+daily(k)
+            return
         if r is None:r=self.read_other(k)
+        if r.get('error')=='service':
+            raise BadRead('页面提示系统繁忙或加载失败 · 库存未知，请在官方 App 核对')
+        if r.get('error'):raise BadRead('页面尚未就绪，库存未知')
         rows=r.get('stocks',[r.get('stock')])
         rows=[row for row in rows if isinstance(row,dict)] if isinstance(rows,list) else []
         available={}
+        days={str(day):'未知' for day in DAYS}
         for day in DAYS:
             entries=[row for row in rows if row.get('date')==f'2026-12-{day}']
             if len(entries)!=1:continue
             item={'stock':entries[0]}
-            if positive_stock(k,item):available[day]=entries[0]['status']
+            if positive_stock(k,item):
+                available[day]=days[str(day)]=entries[0]['status']
             elif positive_stock(k,item,closed=True):
+                days[str(day)]='已售罄'
                 self.stock_seen.discard((k,day))
                 self.alerted.pop('stock-'+k,None)
-        if available:
-            msg='　'.join(f'{day} 日{label}' for day,label in available.items())+' · 普通票 108 元'
+        scoped=k in SIDE_TICKETS
+        verified=scoped and any(v!='未知' for v in days.values())
+        if verified:
+            msg='　'.join(f'{day} 日{label}' for day,label in days.items())+' · 普通票 108 元'
             news,link='',URL[k]
         else:msg,news,link=channel(k,r)
-        self.record(k,msg,'positive' if available else 'attention' if news else 'ok',link)
+        doc=r.get('stamp')
+        fresh=not scoped or doc is None or self.page_stamp.get(k)!=doc
+        level='positive' if available else 'attention' if news else 'limited' if scoped and not verified else 'ok'
+        self.record(k,msg,level,link,increment=fresh)
         self.ok(k)
-        self.next[k]=deadline(self.started.get(k,time.time()),daily(k))
+        now=time.time()
+        period=daily(k)
+        if scoped:
+            self.page_rows[k]=rows
+            if fresh:
+                self.page_stamp[k]=doc
+                self.page_due[k]=deadline(self.started.get(k,now),period)
+            if verified and (doc is None or self.verified_stamp.get(k)!=doc):
+                self.verified_stamp[k]=doc
+                self.verified_pages[k]=self.verified_pages.get(k,0)+1
+            self.state['sources'][k].update(days=days,stock_pages=self.verified_pages.get(k,0))
+            self.next[k]=min(self.page_due[k],now+LOCAL_CHECK_S)
+        else:self.next[k]=deadline(self.started.get(k,now),period)
         new_days=[day for day in available if (k,day) not in self.stock_seen]
         if new_days:
-            if self.alert('stock-'+k,NAMES[k]+' '+msg+'。请打开官方平台核对，自行购买前先停止小芒自动提交。'):
+            # Only name genuinely available dates in the popup. The full panel also shows closed days.
+            detail='、'.join(f'{day} 日{available[day]}' for day in new_days)
+            if self.alert('stock-'+k,NAMES[k]+' '+detail+' · 普通票 108 元。请打开官方平台核对，自行购买前先停止小芒自动提交。'):
                 self.stock_seen.update((k,day) for day in new_days)
         if news:self.alert('change-'+k,NAMES[k]+' · '+news,86400*8)
 
@@ -421,8 +498,8 @@ class Live:
         return r
 
     def prepare(self,d):
-        if not self.submit:return '仅监测 · 当前不会提交订单'
         if self.held:return self.hold_reason+' · 仅监测'
+        if not self.submit:return '仅监测 · 当前不会提交订单'
         if order.LOCK.exists():
             self.held=True
             self.hold_reason='已有一次提交记录'
@@ -449,6 +526,16 @@ class Live:
                 self.x_ready=self.x_orders=time.time()
                 self.next['orders']=time.time()+1800
                 self.state['orders']=stamp()+' · 预选人已核实，全部订单为空'
+            except order.ViewerChanged as e:
+                self.held=True
+                self.hold_reason=str(e)
+                self.x_ready=0
+                self.od.reference=''
+                self.submit=False
+                self.next['orders']=float('inf')
+                self.state['orders']=self.hold_reason
+                log(self.hold_reason)
+                return self.hold_reason
             except order.StopOrder:
                 self.od.reference=''
                 self.x_ready=-(time.time()+60)
@@ -724,6 +811,10 @@ class Live:
                     and self.reopened.get('orders',0)>time.time()+15):
                 delay=5
             self.next[k]=time.time()+delay
+        if k=='organizer':
+            self.next[k]=time.time()+daily(k)
+            self.record(k,'本次未核实公告，点此查看原文','attention',bulletin.URL,increment=False)
+            return
         if k=='orders':
             self.x_orders=0
             self.state['orders']=why
@@ -743,12 +834,17 @@ class Live:
         elif k=='xm':self.xmstep()
         else:self.other(k)
 
+    def read_bulletin(self):
+        try:return bulletin.read()
+        except (ValueError,OSError):raise BadRead('未能读取主办方公告') from None
+
     def pull(self,k):
         # Only independent observation pages run concurrently. One in-flight read per source.
         self.check()
         self.health()
         if k=='b':r=self.read_b()
         elif k=='xm':r=self.read_xm()
+        elif k=='organizer':r=self.read_bulletin()
         else:r=self.read_other(k)
         if not isinstance(r,dict):raise BadRead('未读取到有效页面')
         return r
@@ -772,7 +868,7 @@ class Live:
         if k=='xm' and self.held and self.extra.get('checkout'):
             self.next[k]=float('inf')
             return True
-        if k=='orders' or k in self.fail:
+        if k!='organizer' and (k=='orders' or k in self.fail):
             self.background_page(k)
         if k=='orders':
             self.health()

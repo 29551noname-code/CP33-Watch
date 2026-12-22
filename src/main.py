@@ -84,6 +84,9 @@ def selftest(kind):
         result['ok']=True
     except Exception as exc:
         result['error_type']=type(exc).__name__
+        if isinstance(exc,OSError):
+            result['windows_error']=getattr(exc,'winerror',None)
+            result['test_profile']=any(p in str(exc.filename) for p in ('CP33-sim-','CP33-dom-'))
         raise
     finally:write_report()
     return '自检通过。两种库存情形均进入模拟待付款，各提交一次，支付零次。\n\n没有向售票平台发出订单。\n报告保存在 '+str(report)
@@ -166,6 +169,8 @@ class Session:
 def describe(exc):
     from background import BrowserError
     if isinstance(exc,(BrowserError,AlreadyRunning)):return str(exc)
+    if isinstance(exc,PermissionError) and 'CP33-sim-' in str(exc.filename):
+        return '本机自检的临时文件仍被占用或无法访问。请稍后重试或换一个浏览器。自检没有提交真实订单。'
     if isinstance(exc,ValueError) and str(exc).startswith('CP33'):return str(exc)
     return '运行未完成（'+type(exc).__name__+'）。请检查浏览器后重试，或切换 Edge / Chrome。购买前请先查看小芒订单。'
 

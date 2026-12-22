@@ -6,6 +6,7 @@
      (bound!==null&&!days.includes(bound)))return 'mismatch';
   const tag=(state,day)=>days.length===1?state:state+':'+day;
   function orderDay(s){
+    if(!s.includes('普通票'))return null;
     if(/20(?!26)\d\d[.\/年-]12[.\/月-]2[67]|套组|套装|套票|双人票|双日|(?<!普)通票|VIP票|贵宾票|学生票|儿童票|优先票|非普通票|12(?:月|[.\/-])2[67]日?[~～至、—-]2[67]/i.test(s))return null;
     const matches=[];
     if(/12(?:月26日|[.\/-]26(?!\d))/.test(s))matches.push(26);
@@ -31,6 +32,19 @@
     const r=e.getBoundingClientRect();
     return r.width>1 && r.height>1 && e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
   };
+  const controls='button,[role=button],.van-button,.submit-btn,.footer-btn,.btn,.order-submit,.submit';
+  // Reject nested controls and composite actions, including labels invisible to innerText.
+  function safeAction(e){
+    if(!safe(e)||strip(e.textContent)!==txt(e)||e.closest('form,[form]')||
+       e.parentElement?.closest(controls)||e.querySelector(controls+',a,input,select,textarea'))return false;
+    const payment=/支付|付款|扣款|代扣|免密|免付|自动续|开通|收银|pay/i;
+    const unsafe=node=>payment.test(strip(['aria-label','title','alt'].map(a=>node.getAttribute(a)||'').join(' ')))||
+      ['::before','::after'].some(p=>payment.test(getComputedStyle(node,p).content));
+    for(let n=e;n;n=n.parentElement){
+      if(unsafe(n)||+getComputedStyle(n).opacity===0)return false;
+    }
+    return !e.hasAttribute('aria-labelledby')&&![...e.querySelectorAll('*')].some(unsafe);
+  }
   const signature=async (name,id)=>{
     if(!/^[\u3400-\u9fff·]{2,12}$/.test(name)||!/^\d{1,8}[*＊]{2,}[0-9Xx]{2,8}$/.test(id)||id.replace(/[*＊]/g,'').length<4)return '';
     const input=salt+'|'+name+'|'+id.toUpperCase().replace(/[*＊]+/,'*');
@@ -57,9 +71,9 @@
     // status from one order with a date or price from a different order.
     const rows=list('.order-item,.order-list-item,.order-card,[data-order-id]',items[0]);
     const cards=rows.filter(e=>!rows.some(other=>other!==e&&other.contains(e)));
-    const matching=cards.filter(e=>txt(e).includes(title)||txt(e).includes('CP33'));
-    if(cards.length&&matching.length!==1)return 'existing';
-    const item=(matching[0]||items[0]).innerText;
+    const matching=cards.filter(e=>txt(e).includes(title)||/CP33(?!\d)/.test(e.innerText));
+    if(matching.length!==1)return 'existing';
+    const item=matching[0].innerText;
     const compact=strip(item);
     const date=orderDay(compact);
     if(!date)return 'existing';
@@ -94,7 +108,7 @@
     if(list('.van-overlay,.van-popup--bottom,.m-sku__picker').length)return 'blocked';
     const e=single('.m-footer__content-right .base-btn.common-btn');
     if(!e||!/^(立即购买|立即抢购|立即抢票|立即购票|选票)$/.test(txt(e))||!['DIV','BUTTON'].includes(e.tagName)||e.closest('form'))return 'noEntry';
-    if(!safe(e))return 'obstructed';
+    if(!safeAction(e))return 'obstructed';
     if(window.__cp33Opened)return 'repeat';
     window.__cp33Opened=true;e.click();return 'opened';
   }
@@ -130,7 +144,7 @@
     if(single('.sku-item.active',box)!==day||!qty||qty.value!=='1'||!['text','number','tel'].includes(qty.type))return 'qty';
     if(list('.sku-item',box).length>2||/预约|取消|需加购|确认支付|开通会员|自动扣款/.test(txt(box)))return 'ambiguous';
     const go=single('.footer-btn',box);
-    if(!go||!/^(确定|确认|立即购买|立即购票|下一步|确认购票|确认购买|确认选票)$/.test(txt(go))||go.closest('form')||!safe(go))return 'handoff';
+    if(!go||!/^(确定|确认|立即购买|立即购票|下一步|确认购票|确认购买|确认选票)$/.test(txt(go))||!safeAction(go))return 'handoff';
     if(window.__cp33Chosen)return 'repeat';
     window.__cp33Chosen=true;go.click();return tag('chosen',date);
   }
@@ -160,9 +174,8 @@
     if((await signature(name,cards[0][0]))===reference){same=true;break;}
   }
   if(!same)return 'viewer';
-  const buttons=list('button,[role=button],.van-button,.submit-btn,.footer-btn,.btn,.order-submit,.submit,div,span').filter(e=>txt(e)==='提交订单');
-  const targets=buttons.filter(e=>!buttons.some(other=>other!==e&&e.contains(other)));
-  if(targets.length!==1||!safe(targets[0])||targets[0].closest('[aria-disabled=true],a,.disabled,[disabled]'))return 'blocked';
+  const targets=list(controls).filter(e=>txt(e)==='提交订单');
+  if(targets.length!==1||!safeAction(targets[0])||/并支付|并付款|同时付款|自动付款/.test(text))return 'blocked';
   if(location.origin!=='https://m.ecom.mgtv.com'||location.pathname!==path||document.body.innerText!==body)return 'loading';
   if(!document.hidden||document.hasFocus()||document.querySelector('textarea:focus,input:focus,[contenteditable=true]:focus'))return 'blocked';
   if(window.__cp33Ordered)return 'repeat';

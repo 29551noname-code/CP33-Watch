@@ -26,6 +26,10 @@ def valid_ref(ref):return isinstance(ref,str) and bool(re.fullmatch('[0-9a-f]{64
 
 class StopOrder(Exception):pass
 
+class ViewerChanged(StopOrder):
+    """The single preset has changed during the current authorization."""
+
+
 class Order:
     def __init__(self,client,log,check,*,orders_tab=None,viewer_tab=None,days=(26,)):
         self.c,self.log,self.check=client,log,check
@@ -39,6 +43,7 @@ class Order:
             elif 'one attempt only' in record and 'day=' not in record:self.day=26
         self.salt=new_salt()
         self.reference=''
+        self.session_viewer=''
         self.stage=''
         self.flow_tab=None
         self.expires=0
@@ -92,9 +97,13 @@ class Order:
         if LOCK.exists():raise StopOrder('已有提交记录，先核对订单，禁止重复提交。')
         r=self.refresh(self.viewer,'reference')
         if not valid_ref(r):raise StopOrder('不能确认唯一已预选观演人，请在小芒查看。')
-        self.reference=r
+        if self.session_viewer and self.session_viewer!=r:
+            self.reference=''
+            raise ViewerChanged('本次监测期间预选人已变化，已停止自动提交。请核对订单后重新设置。')
         if self.refresh(self.orders,'empty')!='empty':
             raise StopOrder('小芒订单列表非空或读取失败，停止自动下单以免重复。')
+        # A transient login failure can clear reference. Never silently rebind authorization.
+        self.session_viewer=self.reference=r
         self.log('只读核验完成，唯一预选观演人已核实，全部订单为空。仅允许 108 元 1 张，提交一次，禁止付款。')
     def finish(self):
         if LOCK.exists():return
@@ -108,6 +117,8 @@ class Order:
     def attempt(self,t):
         if LOCK.exists():raise StopOrder('发现已有提交记录，请核对小芒订单。')
         if self.stage:raise StopOrder('选票流程已经启动，不能重复打开。')
+        if self.session_viewer and self.reference!=self.session_viewer:
+            raise ViewerChanged('预选人已发生变化，停止自动操作。')
         if not valid_ref(self.reference) or self.page(t).split('?')[0]!=ENTRY:
             raise StopOrder('未确认活动和观演人。')
         self.log('检测到购买入口，核对可买场次 '+' / '.join(map(str,self.days))+' 日。')

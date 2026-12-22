@@ -91,6 +91,91 @@ class Worker(unittest.TestCase):
         self.r.x_refresh=w.time.time()+90
         self.d=dict(state='entry',stamp=2,hidden=True,idle=True,kind='buy',preset=True)
         self.r.xread=Mock(return_value=self.d)
+    def test_preset_change_requires_new_authorization(self):
+        r=self.r
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        r.od.reference=''
+        r.od.refresh=Mock(side_effect=['a'*64,'empty','b'*64])
+        r.prepare(self.d)
+        self.assertEqual(r.od.session_viewer,'a'*64)
+        r.prepare(dict(self.d,kind='delisted'))
+        self.assertEqual(r.od.reference,'')
+        self.assertIn('预选人已变化',r.prepare(self.d))
+        self.assertFalse(r.enabled())
+        self.assertFalse(r.acquire(self.d))
+        self.assertEqual(r.od.session_viewer,'a'*64)
+        r.od.attempt.assert_not_called()
+        r.save()
+        self.assertNotIn('a'*64,str(r.state))
+        self.assertNotIn('b'*64,str(r.state))
+    def test_same_preset_recovers_after_listing_reopens(self):
+        r=self.r
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        r.od.refresh=Mock(side_effect=['a'*64,'empty','a'*64,'empty'])
+        r.od.reference=''
+        r.prepare(self.d)
+        r.prepare(dict(self.d,kind='delisted'))
+        r.prepare(self.d)
+        self.assertEqual(r.setup_step(),'ready')
+        self.assertTrue(r.enabled())
+    def test_public_channels_do_not_request_login(self):
+        for key,url in [('trip','https://passport.ctrip.com/'),('qgm','https://web.qigumi.com/login')]:
+            self.c.info.side_effect=lambda _:{'url':url}
+            with self.assertRaisesRegex(w.Pause,'无需在本程序登录'):self.r.ensure(key)
+        self.c.navigate.assert_not_called()
+        w.popup.assert_not_called()
+    def test_organizer_is_news_only_even_if_bad_data_mentions_stock(self):
+        row={'date':'2026-12-26','tier':'普通票','fen':10800,'status':'有票'}
+        for flag in (True,False):
+            self.r.other('organizer',{'verified':flag,'stock':row})
+            item=self.r.state['sources']['organizer']
+            self.assertNotEqual(item['state'],'positive')
+            self.assertIs(item['verified'],flag)
+            self.assertEqual(item['link'],w.bulletin.URL)
+            self.assertGreater(self.r.next['organizer']-w.time.time(),1798)
+        self.r.issue('organizer','无法读取')
+        self.assertGreater(self.r.next['organizer']-w.time.time(),1798)
+        self.assertNotIn('verified',self.r.state['sources']['organizer'])
+        w.popup.assert_not_called()
+        self.r.od.attempt.assert_not_called()
+        self.c.navigate.assert_not_called()
+    def test_organizer_failure_never_opens_a_browser_tab(self):
+        self.r.issue('organizer','页面不可用')
+        self.r.background_page=Mock()
+        self.r.pool=Mock()
+        self.r.schedule('organizer')
+        self.r.background_page.assert_not_called()
+        self.r.pool.submit.assert_called_once_with(self.r.pull,'organizer')
+        with patch.object(w.bulletin,'read',side_effect=ValueError('unknown')):
+            with self.assertRaises(w.BadRead):self.r.pull('organizer')
+        w.popup.assert_not_called()
+    def test_late_second_day_rings_for_new_day_only(self):
+        self.other_snapshot('trip',810,(26,'有票'))
+        self.other_snapshot('trip',810,(26,'有票'),(27,'有票'))
+        self.other_snapshot('trip',811,(26,'有票'),(27,'有票'))
+        self.assertEqual(w.popup.call_count,2)
+        self.assertIn('26 日有票',w.popup.call_args_list[0].args[0])
+        self.assertIn('27 日有票',w.popup.call_args_list[1].args[0])
+        self.assertNotIn('26 日',w.popup.call_args_list[1].args[0])
+    def test_missing_doc_id_never_counts_as_fresh_evidence(self):
+        page=dict(label='立即购买',age=100,stamp=21,stocks=[])
+        bogus=dict(label='立即购买',stocks=[dict(date='2026-12-27',tier='普通票',fen=10800,status='有票')])
+        self.r.wait=Mock()
+        self.r.read=Mock(side_effect=[page,bogus,bogus])
+        for _ in range(2):
+            with self.assertRaisesRegex(w.BadRead,'加载标识'):self.r.other('qgm')
+        self.c.navigate.assert_called_once()
+        self.assertNotIn('qgm',self.r.state['sources'])
+        w.popup.assert_not_called()
+    def test_expired_error_is_rechecked_on_a_fresh_page(self):
+        stale=dict(stamp=4,age=80,error='service')
+        fresh=dict(stamp=5,age=6,label='立即前往APP购票',stocks=[])
+        self.r.wait=Mock()
+        self.r.read=Mock(side_effect=[stale,stale,fresh])
+        self.r.other('trip')
+        self.c.navigate.assert_called_once_with('trip',w.URL['trip'])
+        self.assertEqual(self.r.state['sources']['trip']['count'],1)
+        self.assertEqual(self.r.page_stamp['trip'],5)
     def test_login(self):
         self.c.info.side_effect=lambda k:{'url':'https://m.ecom.mgtv.com/login'}
         with self.assertRaises(w.Pause): self.r.ordercheck()
@@ -359,6 +444,156 @@ class Worker(unittest.TestCase):
             self.r.other(k,dict(label='app',stocks=[a,b]))
             self.assertEqual(w.popup.call_count,2)
             w.popup.reset_mock()
+    def test_entrance_before_late_booking_error(self):
+        self.r.wait=Mock()
+        self.r.read=Mock(side_effect=[dict(stamp=1,age=1,label='立即前往APP购票',stocks=[]),
+                                      dict(stamp=1,age=3,error='service')])
+        with self.assertRaisesRegex(w.BadRead,'系统繁忙'):self.r.other('trip')
+        self.c.navigate.assert_not_called()
+        w.popup.assert_not_called()
+        self.assertNotIn('trip',self.r.state['sources'])
+    def test_new_ticket_without_request_or_duplicate_read(self):
+        self.r.wait=Mock()
+        row=dict(date='2026-12-27',tier='普通票',fen=10800,status='有票')
+        entrance=dict(stamp=21,age=3,label='立即购买',price='¥108.00',disabled=False,stocks=[])
+        late=dict(entrance,age=4,stocks=[row])
+        self.r.read=Mock(side_effect=[entrance,late,late])
+        self.r.other('qgm')
+        due=self.r.page_due['qgm']
+        self.assertLessEqual(self.r.next['qgm']-w.time.time(),3.1)
+        self.assertGreater(due-w.time.time(),55)
+        self.assertEqual(self.r.state['sources']['qgm']['stock_pages'],0)
+        self.r.other('qgm')
+        self.r.other('qgm')
+        self.r.save()
+        self.assertEqual(self.r.state['next']['qgm'],round(due,3))
+        self.assertEqual(self.r.state['sources']['qgm']['stock_pages'],1)
+        self.assertEqual(self.r.state['sources']['qgm']['count'],1)
+        self.c.navigate.assert_not_called()
+        w.popup.assert_called_once()
+    def test_render_at_refresh_boundary_not_discarded(self):
+        self.r.wait=Mock()
+        page=dict(stamp=12,age=4,label='立即购买',price='¥108.00',disabled=False,stocks=[])
+        row=dict(date='2026-12-26',tier='普通票',fen=10800,status='有票')
+        delayed=dict(page,age=60.2,stocks=[row])
+        fresh=dict(page,stamp=13)
+        self.r.read=Mock(side_effect=[page,delayed,delayed,fresh])
+        self.r.other('qgm')
+        self.r.page_due['qgm']=w.time.time()-.01
+        self.r.other('qgm')
+        self.c.navigate.assert_not_called()
+        w.popup.assert_called_once()
+        self.r.other('qgm')
+        self.c.navigate.assert_called_once_with('qgm',w.URL['qgm'])
+        w.popup.assert_called_once()
+        self.assertEqual(self.r.state['sources']['qgm']['count'],2)
+        self.assertEqual(self.r.state['sources']['qgm']['stock_pages'],1)
+    def test_service_error_backs_off_and_fresh_page_recovers(self):
+        self.r.wait=Mock()
+        busy=dict(stamp=71,age=8,error='service')
+        good=dict(stamp=72,age=7,label='立即前往APP购票',stocks=[])
+        self.r.read=Mock(side_effect=[busy,busy,good])
+        with self.assertRaises(w.BadRead):self.r.other('trip')
+        self.r.issue('trip','系统繁忙')
+        self.assertGreater(self.r.next['trip']-w.time.time(),59)
+        self.assertEqual(self.r.state['sources']['trip']['count'],0)
+        self.r.other('trip')
+        self.c.navigate.assert_called_once_with('trip',w.URL['trip'])
+        self.assertNotIn('trip',self.r.fail)
+        self.assertEqual(self.r.state['sources']['trip']['state'],'limited')
+        w.popup.assert_not_called()
+    def test_observer_never_navigates_active_or_challenged_pages(self):
+        self.r.read=Mock(side_effect=[dict(error='busy'),dict(error='challenge')])
+        for k in ('qgm','trip'):
+            with self.assertRaises(w.Pause):self.r.other(k)
+        self.c.navigate.assert_not_called()
+        w.popup.assert_not_called()
+    def test_no_realert_for_an_old_page_after_resume(self):
+        self.r.wait=Mock()
+        page=dict(stamp=24,age=6,label='立即前往APP购票',stocks=[])
+        old=dict(page,age=360,stocks=[dict(date='2026-12-27',tier='普通票',fen=10800,status='有票')])
+        # The pre-navigation document may linger for a tick. Require a new timeOrigin.
+        self.r.read=Mock(side_effect=[old,old,dict(page,stamp=25)])
+        self.r.other('trip')
+        self.c.navigate.assert_called_once()
+        self.assertEqual(self.r.page_stamp['trip'],25)
+        self.assertEqual(self.r.read.call_count,3)
+        self.assertEqual(self.r.state['sources']['trip']['stock_pages'],0)
+        w.popup.assert_not_called()
+    def other_snapshot(self,k,stamp,*rows):
+        page=(dict(label='立即购买',price='¥108.00',disabled=False) if k=='qgm'
+              else dict(label='立即前往APP购票'))
+        stocks=[dict(date=f'2026-12-{day}',tier='普通票',fen=10800,status=status)
+                for day,status in rows]
+        self.r.other(k,dict(page,stamp=stamp,stocks=stocks))
+        self.r.od.attempt.assert_not_called()
+        return self.r.state['sources'][k]
+    def test_other_mixed_stock_retains_both_dates(self):
+        for k in ('qgm','trip'):
+            with self.subTest(source=k):
+                r=self.other_snapshot(k,100,(26,'已售罄'),(27,'有票'))
+                self.assertEqual(r['days'],{'26':'已售罄','27':'有票'})
+                w.popup.assert_called_once()
+                self.assertIn('27 日有票',w.popup.call_args.args[0])
+                self.assertNotIn('26 日有票',w.popup.call_args.args[0])
+                w.popup.reset_mock()
+    def test_other_only_closed_is_reported_without_popup(self):
+        for k in ('qgm','trip'):
+            with self.subTest(source=k):
+                r=self.other_snapshot(k,100,(26,'已售罄'))
+                self.assertEqual(r['days'],{'26':'已售罄','27':'未知'})
+                r=self.other_snapshot(k,101,(26,'已售罄'),(27,'已售罄'))
+                self.assertEqual(r['days'],{'26':'已售罄','27':'已售罄'})
+        w.popup.assert_not_called()
+    def test_other_entry_only_does_not_claim_stock(self):
+        for k in ('qgm','trip'):
+            with self.subTest(source=k):
+                r=self.other_snapshot(k,100)
+                self.assertEqual(r['days'],{'26':'未知','27':'未知'})
+        w.popup.assert_not_called()
+    def test_other_late_stock_on_same_document_counts_one_read(self):
+        for k in ('qgm','trip'):
+            with self.subTest(source=k):
+                self.assertEqual(self.other_snapshot(k,100)['count'],1)
+                w.popup.assert_not_called()
+                r=self.other_snapshot(k,100,(27,'有票'))
+                self.assertEqual(r['days'],{'26':'未知','27':'有票'})
+                self.assertEqual(r['count'],1)
+                w.popup.assert_called_once()
+                self.assertEqual(self.other_snapshot(k,101,(27,'有票'))['count'],2)
+                w.popup.assert_called_once()
+                self.assertIn('27 日有票',w.popup.call_args.args[0])
+                w.popup.reset_mock()
+    def test_other_conflicting_stock_is_unknown_and_silent(self):
+        for k in ('qgm','trip'):
+            with self.subTest(source=k):
+                r=self.other_snapshot(k,100,(27,'有票'),(27,'已售罄'))
+                self.assertEqual(r['days'],{'26':'未知','27':'未知'})
+        w.popup.assert_not_called()
+    def test_other_only_confirmed_closure_rearms_stock_popup(self):
+        for k in ('qgm','trip'):
+            with self.subTest(source=k):
+                self.other_snapshot(k,100,(26,'有票'))
+                w.popup.assert_called_once()
+                w.popup.reset_mock()
+                self.other_snapshot(k,101)
+                self.other_snapshot(k,102,(26,'有票'),(26,'已售罄'))
+                self.other_snapshot(k,103,(26,'有票'))
+                self.other_snapshot(k,104,(26,'已售罄'))
+                w.popup.assert_not_called()
+                self.other_snapshot(k,105,(26,'有票'))
+                w.popup.assert_called_once()
+                self.other_snapshot(k,106,(26,'有票'))
+                w.popup.assert_called_once()
+                w.popup.reset_mock()
+    def test_other_busy_service_is_not_a_successful_read(self):
+        for k in ('qgm','trip'):
+            with self.subTest(source=k):
+                with self.assertRaisesRegex(w.BadRead,'系统繁忙'):
+                    self.r.other(k,dict(error='service',stamp=100))
+                self.assertEqual(self.r.state['sources'].get(k,{}).get('count',0),0)
+        w.popup.assert_not_called()
+        self.r.od.attempt.assert_not_called()
     def test_lock_survives_day27_restart(self):
         w.order.LOCK.write_text('day=27 one attempt only')
         other=w.order.Order(self.c,Mock(),Mock(),orders_tab='orders',viewer_tab='viewer',days=(26,27))

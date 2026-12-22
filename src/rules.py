@@ -23,7 +23,7 @@ URL={'b':'https://show.bilibili.com/platform/detail.html?id=1008877',
      'guideRoute':'https://m.ecom.mgtv.com/grab-guide?goods_id=279514&act_id=1096',
      'orders':'https://m.ecom.mgtv.com/order-list'}
 SHORT='https://d.tazai.com/zK-Qc'
-NAMES={'b':'B 站会员购','xm':'小芒','cpp':'CPP 购票','feed':'CPP 公告','trip':'携程','qgm':'奇谷米'}
+NAMES={'organizer':'主办方公告','b':'B 站会员购','xm':'小芒','cpp':'CPP 购票','feed':'CPP 公告','trip':'携程','qgm':'奇谷米'}
 NOTICE=re.compile('开票|开售|放票|售票|票务|门票|预售|抢票|预约购票|购票通知|补票|二售|售罄|余票|回流|加售|加票|增售|退票')
 KNOWN={'/w/6034081.do':'CP33门票预约Q&A','/w/6033879.do':'CP33第一波门票预约12月17日19:00开启'}
 
@@ -82,14 +82,14 @@ def channel(k,d):
             p,t=updates[0]
             return t,'票务公告更新，请核对 '+t,'https://www.allcpp.cn'+p+'?redirect=false'
         return '未见新增票务公告','',URL[k]
-    if k=='cpp' and d['label']=='app':return '明确限 CPP 手机应用购票','',URL[k]
-    if k=='trip' and d['label']=='立即前往APP购票':return '购票入口指向 App','',URL[k]
+    if k=='cpp' and d['label']=='app':return '仅限 CPP 手机应用购票 · 分日库存未知','',URL[k]
+    if k=='trip' and d['label']=='立即前往APP购票':return '网页引导至携程 App · 分日库存未知','',URL[k]
     if (k=='qgm' and d['label']=='立即购买' and d.get('price') in ('¥108.00','￥108.00')
             and d.get('disabled') is False):
-        return '108 元 · 分享页未显示分日库存','',URL[k]
+        return '仅展示 108 元入口 · 分日库存未知','',URL[k]
     label=d['label'] if k!='cpp' else '网页购票说明变化'
     if k=='qgm':label+=' '+str(d.get('price',''))+('（按钮不可用）' if d.get('disabled') else '')
-    return label,'活动页入口有变化，尚未确认两天的余票。'+label,URL[k]
+    return label+' · 分日库存未知','活动页入口有变化，尚未确认两天的余票。'+label,URL[k]
 
 def eligible(d):
     return (d.get('state')=='entry' and d.get('kind')=='buy' and d.get('hidden') is True and
@@ -101,4 +101,5 @@ def period(k,hour=None,down=False):
     if k=='b':return 0.89
     if k=='xm':return 1
     if k=='feed':return 30
+    if k=='organizer':return 1800
     return 60
