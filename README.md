@@ -1,12 +1,42 @@
 # CP33 Watch
 
-**[下载 Windows 单文件版](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.exe)**　·　[备用 ZIP](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.zip)　·　[全部文件和校验值](https://github.com/29551noname-code/CP33-Watch/releases/latest)　·　[Mac 使用攻略](#mac-guide)
+**[下载 Windows 单文件版](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.exe)**　·　[备用 ZIP](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.zip)　·　[全部文件和校验值](https://github.com/29551noname-code/CP33-Watch/releases/latest)　·　[首次使用](#第一次使用)　·　[Mac 使用攻略](#mac-guide)
 
 上海 CP33，国家会展中心。监测 **2026 年 12 月 26 日和 27 日的 108 元普通票**。小芒可以自动选一天、核对预选人并尝试提交一张待付款订单。都有票时优先 26 日。付款由本人完成。其他平台只提醒。
 
 Windows 版下载后双击即可。无需安装 Codex、ChatGPT、Python、Node.js 或浏览器插件，无需 API 密钥。请准备一台联网的 64 位 Windows 电脑和桌面版 Edge 或 Chrome。程序使用独立浏览器窗口，日常浏览器里的登录不会自动带过来。
 
+## 界面预览
+
+实时面板上方显示小芒购票进度，下方列出各平台的票务状态和上次成功读取时间。**截图使用模拟数据**，实际余票和订单请以官方页面为准。点击图片可放大。
+
+![实时余票监测面板，显示小芒购票进度、两天的票档状态和各平台更新时间](docs/screenshots/dashboard.png)
+
+<details>
+<summary><strong>展开查看 Windows 控制台和待付款界面</strong></summary>
+
+在控制台点“打开实时面板”查看各平台状态。要改用手机或其他平台购票，先点“停止监测”，再核对小芒订单。
+
+![Windows 控制台，显示小芒已就绪、打开实时面板和停止监测按钮](docs/screenshots/console.png)
+
+下图模拟小芒订单列表已显示 **27 日普通票 1 张待付款**。程序切换为“只查单”，暂停其他渠道。点黄色提示栏里的“查看小芒订单”，核对后自行付款。
+
+![模拟待付款界面，显示已选 27 日、合计 108 元，程序只查单并保留查看小芒订单入口](docs/screenshots/pending.png)
+
+</details>
+
 ## 第一次使用
+
+<details>
+<summary><strong>展开四步向导截图，按图找到对应按钮</strong></summary>
+
+| 1　选择浏览器，开始本机自检 | 2　登录小芒，检查订单 |
+| :---: | :---: |
+| ![向导第一步，选择浏览器后开始本机自检，也可以直接开始监测](docs/screenshots/start.png) | ![向导第二步，在专用浏览器登录后回到向导检查订单](docs/screenshots/login.png) |
+| **3　保存一位观演人，重新核验** | **4　确认日期和金额，启用自动提交** |
+| ![向导第三步，打开小芒预选页，保存一位观演人后重新核验](docs/screenshots/viewer.png) | ![向导第四步，确认两天共一张、合计 108 元后启用小芒自动提交](docs/screenshots/ready.png) |
+
+</details>
 
 1. **双击 EXE，点“开始本机自检”。** 自检会在临时浏览器中模拟两种库存，检查选票、提交、待付款和提醒。只想看票时可以直接选“只看余票，直接开始监测”。如果下载了 ZIP，先右键选“全部解压”，保留整个文件夹，双击里面的 **CP33Watch.exe**。
 2. **点“继续设置小芒购票”。** 在向导中打开小芒订单页，自己完成登录。看到“全部”订单后回到向导，点“已登录，检查订单”。程序只有在全部订单明确为空时才允许新提交。有其他历史订单也会暂停。
