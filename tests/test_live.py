@@ -150,6 +150,67 @@ class Worker(unittest.TestCase):
         self.r.bstep(d)
         self.assertEqual(w.popup.call_count,1)
         self.assertIn('在售',w.popup.call_args.args[0])
+    def test_stale_product_must_be_reloaded(self):
+        self.d['age']=w.XM_ENTRY_MAX_AGE+1
+        self.assertFalse(self.r.acquire(self.d))
+        self.r.od.attempt.assert_not_called()
+        new={**self.d,'stamp':321,'age':0}
+        self.r.xmload=Mock(return_value=new)
+        self.assertEqual(self.r.read_xm(),new)
+        self.r.xmload.assert_called_once()
+    def test_read_only_renews_an_idle_buy_entry(self):
+        self.r.submit=False
+        self.r.x_old=self.d['stamp']
+        self.r.x_refresh=0
+        self.r.xmload=Mock(return_value={**self.d,'stamp':444})
+        self.assertEqual(self.r.read_xm()['stamp'],444)
+        self.r.od.attempt.assert_not_called()
+    def test_gone_or_covered_requires_different_page_before_retry(self):
+        self.r.od.attempt.return_value='obstructed'
+        self.r.xmstep(self.d)
+        self.assertFalse(self.r.held)
+        self.assertIn('遮挡',self.r.state['sources']['xm']['text'])
+        self.assertFalse(self.r.acquire(self.d))
+        self.r.xmload=Mock(return_value={**self.d,'stamp':445})
+        self.assertEqual(self.r.read_xm()['stamp'],445)
+        self.r.od.attempt.assert_called_once()
+        w.popup.assert_not_called()
+    def test_reload_never_discards_an_active_picker(self):
+        self.r.extra['reopen']=self.d['stamp']
+        self.d.update(state='panel',day='selected',idle=False,date=27)
+        self.r.xmload=Mock()
+        self.assertEqual(self.r.read_xm(),self.d)
+        self.r.xmload.assert_not_called()
+    def test_no_refresh_after_order_lock(self):
+        self.d['age']=900
+        w.order.LOCK.touch()
+        self.r.xmload=Mock()
+        self.r.read_xm()
+        self.r.xmload.assert_not_called()
+    def test_hidden_notice_awaits_approval_and_is_acknowledged_once(self):
+        import threading
+        self.d.update(state='notice',kind='',idle=False)
+        self.r.authorization=threading.Event()
+        self.r.xmstep(self.d)
+        self.c.evaluate.assert_not_called()
+        self.r.authorization.set()
+        self.c.evaluate.return_value={'state':'acknowledged'}
+        self.r.xmstep(self.d)
+        self.c.evaluate.assert_called_once()
+        with self.assertRaises(w.Pause):self.r.xmstep(self.d)
+        self.c.evaluate.assert_called_once()
+        self.r.od.attempt.assert_not_called()
+        w.popup.assert_not_called()
+    def test_obstruction_not_treated_as_sold_out(self):
+        self.c.evaluate.return_value={**self.d,'state':'obstructed'}
+        with self.assertRaisesRegex(w.Pause,'库存未知'):w.Live.xread(self.r)
+        self.r.od.attempt.assert_not_called()
+    def test_rechecking_same_document_does_not_reset_freshness(self):
+        self.r.submit=False
+        self.r.xmstep(self.d)
+        first=self.r.state['sources']['xm']['last_ok_epoch']
+        self.r.xmstep(self.d)
+        self.assertEqual(self.r.state['sources']['xm']['last_ok_epoch'],first)
     def test_false_entry(self):
         self.d.update(state='no_store',kind='delisted')
         self.r.xmstep()

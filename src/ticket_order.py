@@ -113,6 +113,7 @@ class Order:
         self.log('检测到购买入口，核对可买场次 '+' / '.join(map(str,self.days))+' 日。')
         r=self.js(t,'open')
         if r=='noEntry':return 'gone'
+        if r=='obstructed':return 'obstructed'
         if r!='opened':raise StopOrder('购买入口不可用或页面变化，未提交。')
         self.flow_tab=t
         self.stage='sku'

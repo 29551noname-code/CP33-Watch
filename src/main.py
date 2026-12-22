@@ -178,7 +178,7 @@ def window(args):
     except Exception:pass
     root=tk.Tk()
     if args.ui_test:root.withdraw()
-    root.title('CP33 Watch  ·  本机控制台')
+    root.title('CP33 Watch  '+VERSION+'  ·  本机控制台')
     root.resizable(False,False)
     bg='#f2f6f5'
     ink='#123f3b'
@@ -303,10 +303,14 @@ def window(args):
     links.pack(fill='x',pady=(4,0))
     setup_button=tk.Button(links,text='打开使用向导',command=open_guide,fg=ink,bg=bg,relief='flat',cursor='hand2')
     setup_button.pack(side='left')
+    def feedback():
+        import webbrowser
+        webbrowser.open('https://github.com/29551noname-code/CP33-Watch/issues/new?template=bug.yml')
+    tk.Button(links,text='反馈问题',command=feedback,fg=ink,bg=bg,relief='flat',cursor='hand2').pack(side='left',padx=8)
     if (ASSETS/'licenses').is_dir():
         tk.Button(links,text='开源许可',command=lambda:os.startfile(str(ASSETS/'licenses')),
                   fg=ink,bg=bg,relief='flat',cursor='hand2').pack(side='right')
-    tk.Label(main,text='只在有票或确认待付款时弹窗。监测时可最小化此窗口。',fg='#486b64',bg=bg,
+    tk.Label(main,text='可买时响一声，待付款响两声。请保持系统声音开启。',fg='#486b64',bg=bg,
               font=('Microsoft YaHei UI',9)).pack(anchor='w',pady=(13,2))
     def tick():
         nonlocal busy,testing

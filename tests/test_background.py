@@ -5,11 +5,37 @@ from pathlib import Path
 from unittest.mock import Mock,patch
 from concurrent.futures import Future
 import watch as w
-from background import Browser,open_missing,deadline
+from background import Browser,TrialDirectory,open_missing,deadline
 from rules import URL,period
 from test_live import bmodel
 
 class Background(unittest.TestCase):
+    def test_trial_cleanup_retries_sharing_violation(self):
+        busy=PermissionError('profile database in use')
+        busy.winerror=32
+        trial=TrialDirectory()
+        self.addCleanup(trial.cleanup)
+        with patch.object(tempfile.TemporaryDirectory,'cleanup',side_effect=[busy,None]) as clean,patch('background.time.sleep') as wait:
+            trial.cleanup()
+            self.assertEqual(clean.call_count,2)
+            wait.assert_called_once_with(.1)
+    def test_trial_cleanup_reports_permanent_errors(self):
+        error=OSError('access denied')
+        error.winerror=5
+        trial=TrialDirectory()
+        self.addCleanup(trial.cleanup)
+        with patch.object(tempfile.TemporaryDirectory,'cleanup',side_effect=error) as clean,patch('background.time.sleep') as wait:
+            with self.assertRaises(OSError):trial.cleanup()
+            clean.assert_called_once()
+            wait.assert_not_called()
+    def test_trial_cleanup_has_a_deadline(self):
+        busy=PermissionError('profile database remains locked')
+        busy.winerror=32
+        trial=TrialDirectory()
+        self.addCleanup(trial.cleanup)
+        with patch.object(tempfile.TemporaryDirectory,'cleanup',side_effect=busy) as clean,patch('background.time.sleep'):
+            with self.assertRaises(PermissionError):trial.cleanup()
+            self.assertEqual(clean.call_count,6)
     def test_guide_login_parameters_are_not_replayed(self):
         c=Mock()
         c.info.return_value={'url':URL['guideRoute']+'&from=login'}

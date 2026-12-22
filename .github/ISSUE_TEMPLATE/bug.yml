@@ -1,0 +1,45 @@
+name: 反馈使用问题
+description: 启动、自检、界面、余票监测、订单核对或声音提醒出现异常
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容所有人都能看见。请勿发送真实姓名、手机号、验证码、证件、二维码、订单号、浏览器配置或完整日志。
+        如果已经点击提交或结果不明，请先核实官方订单，勿反复尝试。反馈区不处理支付或退票。
+  - type: input
+    id: version
+    attributes:
+      label: 程序版本、Windows 版本和浏览器
+      placeholder: "例如 1.0.1，Windows 11 x64，Edge，单文件版"
+    validations:
+      required: true
+  - type: dropdown
+    id: screen
+    attributes:
+      label: 出现在哪一步
+      options:
+        - 下载、解压或启动
+        - 本机模拟自检
+        - 登录或预选
+        - 余票监测和页面更新
+        - 确认或查单
+        - 提醒窗口或声音
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你做了什么，原本希望发生什么，实际看到了什么
+      description: 请给出大致时间、平台和提示文字。如果方便，可附上遮住隐私后的截图。
+      placeholder: "例如下午 3 点打开小芒，面板的进程时间在变化，但上次成功时间一直不变。"
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私检查
+      options:
+        - label: 我已经确认文字和截图没有个人或订单信息。
+          required: true

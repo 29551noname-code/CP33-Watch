@@ -1,7 +1,6 @@
 """Production extraction on a dedicated blank tab with synthetic, public-only ticket text."""
 import time,json
-from background import Browser
-from tempfile import TemporaryDirectory
+from background import Browser, TrialDirectory
 import watch as w
 
 TEST=r"""(()=>{
@@ -51,22 +50,21 @@ for(const [url,title,origin,ok] of [
 return {n,failed};
 })()"""
 def run(kind='auto'):
-    trial=TemporaryDirectory()
-    c=Browser('http://127.0.0.1:1/',kind,trial=trial.name)
-    assert w.verify(c.health())
-    t=c._create('about:blank',True)
-    try:
-        assert t and (c.info(t) or {}).get('url')=='about:blank' and c.evaluate(t,'document.hidden')
-        r=c.evaluate(t,TEST.replace('__SOURCE__',w.SOURCES),timeout=6)
-        print(json.dumps(r,ensure_ascii=False))
-        assert r and r['n']==74 and r['failed']==[]
-    finally:
-        if t and (c.info(t) or {}).get('url')=='about:blank' and c.evaluate(t,'document.hidden && !document.hasFocus()'):
-            c.close_tab(t)
-            time.sleep(.6)
-            assert not any(row.get('targetId')==t for row in c.targets())
-        c.dispose()
-        trial.cleanup()
+    with TrialDirectory(prefix='CP33-dom-') as trial:
+        c=Browser('http://127.0.0.1:1/',kind,trial=trial)
+        try:
+            assert w.verify(c.health())
+            t=c._create('about:blank',True)
+            assert t and (c.info(t) or {}).get('url')=='about:blank' and c.evaluate(t,'document.hidden')
+            r=c.evaluate(t,TEST.replace('__SOURCE__',w.SOURCES),timeout=6)
+            print(json.dumps(r,ensure_ascii=False))
+            assert r and r['n']==74 and r['failed']==[]
+            if (c.info(t) or {}).get('url')=='about:blank' and c.evaluate(t,'document.hidden && !document.hasFocus()'):
+                c.close_tab(t)
+                time.sleep(.6)
+                assert not any(row.get('targetId')==t for row in c.targets())
+        finally:
+            c.dispose()
 
 if __name__=='__main__':
     import sys

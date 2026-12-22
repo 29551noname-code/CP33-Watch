@@ -21,7 +21,11 @@
   const single=(s,r=document)=>{let a=list(s,r);return a.length===1?a[0]:null};
   const strip=s=>(s||'').replace(/\s+/g,'');
   const txt=e=>strip(e?.innerText);
-  const disabled=e=>!visible(e)||!!e.closest('[disabled],[aria-disabled=true],.disabled,.is-disabled,.no_store,.sold-out,.no-stock')||/disable|sold[-_]?out|no[-_]?stock|no[-_]?store|unavailable/i.test(String(e.className))||getComputedStyle(e).pointerEvents==='none';
+  const disabled=e=>!visible(e)||!!e.closest('[disabled],[aria-disabled=true],.disabled,.is-disabled,.no_store,.sold-out,.soldout,.no-stock,.out-stock,.stock-out,.will-sale,.footer-btn.gray,.base-btn.ticket-sale')||/disable|sold[-_]?out|no[-_]?stock|no[-_]?store|unavailable/i.test(String(e.className))||getComputedStyle(e).pointerEvents==='none';
+  // The official SKU badge may be generated entirely by CSS, even on an active row.
+  const stockBadge=e=>['::before','::after'].some(part=>
+    /缺货|无货|售罄|售完|售空|抢光|无票|不可售|备货中/.test(getComputedStyle(e,part).content)
+  );
   const safe=e=>{
     if(disabled(e)||e.closest('a, [download], [formaction]'))return false;
     const r=e.getBoundingClientRect();
@@ -83,12 +87,14 @@
   }
   if(!/^[a-f0-9]{64}$/.test(reference||''))return 'viewer';
   if(action==='open'){
+    if(document.hasFocus()||[...document.querySelectorAll('.em-modal,.van-overlay,.van-popup--bottom,.m-sku__picker,[role=dialog]:not(.van-toast--loading)')].some(e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible'))return 'obstructed';
     if(list('.footer-info_goods_down').length||/已下架|备货中|已售罄/.test(txt(single('.m-footer__content-right'))))return 'noEntry';
     if(!detail||document.title!==title||txt(single('.ticket-time'))!=='12.26~12.27'||txt(single('.ticket-content-box .address-box .left'))!=='国家会展中心（上海）'||!exactFee(single('.ticket-content-box .base-info .price-wrap')))return 'mismatch';
     if(txt(single('.ticket-content-box .guide-box .right .btn'))!=='已设置')return 'viewer';
     if(list('.van-overlay,.van-popup--bottom,.m-sku__picker').length)return 'blocked';
     const e=single('.m-footer__content-right .base-btn.common-btn');
-    if(!e||!/^(立即购买|立即抢购|立即抢票|立即购票|选票)$/.test(txt(e))||!['DIV','BUTTON'].includes(e.tagName)||e.closest('form')||!safe(e))return 'noEntry';
+    if(!e||!/^(立即购买|立即抢购|立即抢票|立即购票|选票)$/.test(txt(e))||!['DIV','BUTTON'].includes(e.tagName)||e.closest('form'))return 'noEntry';
+    if(!safe(e))return 'obstructed';
     if(window.__cp33Opened)return 'repeat';
     window.__cp33Opened=true;e.click();return 'opened';
   }
@@ -106,16 +112,18 @@
       const group=rows.filter(e=>txt(e).toLowerCase().startsWith(label));
       if(group.length>1)return 'ambiguous';
       const el=group[0];
-      if(!el||disabled(el)||/售罄|售完|售空|抢光|无票|缺货|无货|备货中|不可售/.test(txt(el)))continue;
+      if(!el||disabled(el)||stockBadge(el)||el.querySelector('.sold-out,.out-stock')||
+         /disable|sold|no.store|empty|no.stock|stock.out|lack|unavailable/i.test(el.className)||
+         /售罄|售完|售空|抢光|无票|缺货|无货|备货中|不可售/.test(txt(el)))continue;
       if(txt(el).toLowerCase()!==label)return 'ambiguous';
       options.push({el,date});
     }
     if(!options.length)return 'noDay';
     const {el:day,date}=options.find(o=>o.date===window.__cp33Day)||options[0];
     if(bound!==null&&date!==bound)return 'mismatch';
+    if(!safe(day))return 'blocked';
     if(!day.classList.contains('active')){
       if(window.__cp33Day===date)return 'loading';
-      if(!safe(day))return 'blocked';
       window.__cp33Day=date;day.click();return 'loading';
     }
     const qty=single('input',box);

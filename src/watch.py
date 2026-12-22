@@ -19,11 +19,13 @@ SOURCES=(ROOT/'sources.js').read_text(encoding='utf8')
 BJS=(ROOT/'bili.js').read_text(encoding='utf8')
 _probe=(ROOT/'return_state.js').read_text(encoding='utf8').strip()
 if not _probe.endswith(')()'):raise RuntimeError('Unexpected Xiaomang probe')
+ACK_NOTICE=_probe[:-2]+'('+json.dumps(DAYS)+',__CP33_STAMP__)'
+XM_ENTRY_MAX_AGE=45
 XJS="""(()=>{const r="""+_probe[:-2]+'('+json.dumps(DAYS)+""");
 const p=document.querySelectorAll('.ticket-content-box .guide-box .right .btn');
 r.preset=p.length===1&&p[0].getClientRects().length>0&&p[0].innerText.trim()==='已设置';
 r.http=performance.getEntriesByType('navigation')[0]?.responseStatus||0;
-r.limited=[403,412,429].includes(r.http)||/操作频繁|请求过于频繁|访问过于频繁|访问频繁/.test(document.body?.innerText?.slice(0,260)||'');
+r.limited=[401,403,412,429].includes(r.http)||/操作频繁|请求过于频繁|访问过于频繁|访问频繁/.test(document.body?.innerText?.slice(0,260)||'');
 r.notice=document.querySelector('.ticket-sale .btn-subtitle')?.innerText.trim().slice(0,48)||'';
 return r;})()"""
 IDLE="""document.hidden && !document.querySelector('input:focus,textarea:focus,[contenteditable=true]:focus,.van-dialog,.van-popup--bottom,[role=alertdialog]')"""
@@ -177,11 +179,13 @@ class Live:
         if increment:
             now=time.time()
             source[k]['last_ok']=stamp(now)
+            source[k]['last_ok_epoch']=now
             if k in self.last_valid:
                 source[k]['gap_s']=round(now-self.last_valid[k],2)
             self.last_valid[k]=now
         elif prev.get('last_ok'):
             source[k]['last_ok']=prev['last_ok']
+            if 'last_ok_epoch' in prev:source[k]['last_ok_epoch']=prev['last_ok_epoch']
             if 'gap_s' in prev:source[k]['gap_s']=prev['gap_s']
         self.local_dirty=increment or prev.get('state')!=state or prev.get('text')!=msg
     def health(self):
@@ -387,7 +391,11 @@ class Live:
                 raise BadRead('小芒页面暂时无法访问')
             if valid_label(r) and r['stamp']!=old and r['state']!='loading':
                 if not r.get('hidden'):raise Pause('商品页在前台，切到后台后恢复')
-                if r['state']=='blocked':raise Pause('小芒有弹窗、排队或验证，等待本人处理')
+                if r['state'] in ('blocked','obstructed'):
+                    if old is not None and r.get('age',99)<3 and time.monotonic()<deadline:
+                        self.wait(.25)
+                        continue
+                    raise Pause('小芒按钮被遮挡，库存未知。请查看商品页，完成验证后切回面板')
                 if r['state']=='login':raise Pause('小芒需要重新登录')
                 return r
             if time.monotonic()>deadline:raise BadRead('小芒新页面未就绪')
@@ -453,6 +461,7 @@ class Live:
     def acquire(self,d):
         # Only the dedicated Xiaomang product can reach this path.
         if (not self.enabled() or self.held or order.LOCK.exists() or not eligible(d)
+            or d.get('age',0)>=XM_ENTRY_MAX_AGE or self.extra.get('reopen')==d['stamp']
             or not order.valid_ref(self.od.reference) or not self.x_orders or
             time.time()-self.x_orders>2100 or self.x_ready<=0 or time.time()-self.x_ready>=1800):
             return False
@@ -461,7 +470,7 @@ class Live:
         self.ensure('orders')
         self.ensure('guideRoute')
         new=self.xread()
-        if not eligible(new) or d['stamp']!=new['stamp']:return False
+        if not eligible(new) or d['stamp']!=new['stamp'] or new.get('age',0)>=XM_ENTRY_MAX_AGE:return False
         self.state['automatic']='核对两天的可选场次、数量、总价与观演人。请勿同时提交。'
         self.save()
         self.check()
@@ -513,13 +522,15 @@ class Live:
         if order.LOCK.exists() or outcome=='pending':
             self.follow_order(outcome)
             return
-        if outcome in ('noDay','gone'):
-            self.state.update(checkout='',automatic='两天均未找到可选票档，未提交，继续监测')
-            self.record('xm','暂未查到可选日期或入口已关闭','ok',increment=False)
+        if outcome in ('noDay','gone','obstructed'):
+            text={'noDay':'两天均未找到可选票档','gone':'购买入口已变化，等待新页面',
+                  'obstructed':'购买按钮被遮挡，库存未知'}[outcome]
+            self.state.update(checkout='',automatic=text+'，未提交')
+            self.record('xm',text,'ok' if outcome=='noDay' else 'attention',increment=False)
             self.held=False
             self.hold_reason=''
             self.extra.pop('checkout',None)
-            self.x_entry=time.time()+daily('xm')
+            self.x_entry=time.time()+max(3 if outcome=='noDay' else 10,daily('xm'))
             self.x_refresh=self.x_entry
             self.next['xm']=self.x_entry
             self.extra['reopen']=self.extra.pop('opened_stamp')
@@ -605,25 +616,66 @@ class Live:
 
     def read_xm(self):
         d=self.xread()
-        if self.extra.get('reopen'):
-            # A previously opened, unavailable SKU picker may be refreshed only if untouched.
-            if d['stamp']==self.extra['reopen'] and d['state']=='panel' and d['day']=='unavailable':
-                if self.read('xm',IDLE.replace(',.van-popup--bottom','')) is not True:
-                    raise Pause('当前选票页正在使用')
-                d=self.xmload({**d,'idle':True})
+        old=self.extra.get('reopen')
+        if old is not None and d['stamp']!=old:
             self.extra.pop('reopen',None)
-        if time.time()>=self.x_refresh and d['state']=='no_store' and d.get('idle'):
+            old=None
+        if order.LOCK.exists() or self.tracking or self.extra.get('checkout'):return d
+        if old is not None and d['state']=='panel' and d.get('day')=='unavailable':
+            if self.read('xm',IDLE.replace(',.van-popup--bottom','')) is not True:
+                raise Pause('当前选票页正在使用')
+            r=self.xread()
+            if r['stamp']!=old or r['state']!='panel' or r.get('day')!='unavailable':return r
+            d=self.xmload({**r,'idle':True})
+            self.extra.pop('reopen',None)
+            return d
+        # A disappearing or obstructed button must not cause repeated attempts
+        # on one stale document. Read-only mode must also renew an idle entry.
+        entry=d['state'] in ('entry','possible','ended')
+        due=time.time()>=self.x_refresh
+        renew=entry and (old is not None or d.get('age',0)>=XM_ENTRY_MAX_AGE or
+                         (due and self.x_old==d['stamp'] and
+                          (not self.enabled() or not eligible(d) or not self.od.reference)))
+        if ((due and d['state']=='no_store') or renew) and d.get('idle'):
             r=self.xread()
             if r['stamp']==d['stamp'] and r['state']==d['state'] and r.get('idle'):
                 via=r.get('kind')=='delisted' and time.time()>=self.x_link
                 d=self.xmload(r,via)
+                self.extra.pop('reopen',None)
             else:d=r
         return d
+
+    def notice(self,d):
+        fresh=self.x_old!=d['stamp']
+        self.x_old=d['stamp']
+        self.x_refresh=0
+        self.next['xm']=time.time()+2
+        self.record('xm','实名制观演提示待确认，库存未知','attention',increment=fresh)
+        self.ok('xm')
+        self.state['automatic']=self.prepare(d)
+        if not self.enabled() or self.setup_step()!='ready':
+            if not self.submit:self.state['automatic']='仅监测 · 请在小芒查看实名制观演提示后切回面板'
+            return
+        if self.extra.get('acknowledged')==d['stamp']:
+            raise Pause('实名制观演提示仍在，请本人查看小芒后切回面板')
+        self.check()
+        if type(d['stamp']) is not int or order.LOCK.exists() or self.held:return
+        self.ensure('xm')
+        self.extra['acknowledged']=d['stamp']
+        result=self.read('xm',ACK_NOTICE.replace('__CP33_STAMP__',str(d['stamp'])))
+        if not isinstance(result,dict) or result.get('state')!='acknowledged':
+            raise Pause('实名提示发生变化，请本人核对小芒，未发起购买')
+        self.state['automatic']='已关闭实名说明，等待核对购票入口'
+        log('已核实固定实名说明并点过一次“知道了”，尚未购买')
+        self.next['xm']=time.time()+.6
     def xmstep(self,d=None):
         if self.held and self.extra.get('checkout'):
             self.next['xm']=float('inf')
             return
         if d is None:d=self.read_xm()
+        if d['state']=='notice':
+            self.notice(d)
+            return
         if self.x_old!=d['stamp']:
             # Count the page load towards the period, without overlapping or catching up.
             self.x_refresh=deadline(self.started.get('xm',time.time()),daily('xm',d.get('kind')=='delisted'))
@@ -660,15 +712,7 @@ class Live:
             if self.acquire(d):
                 if self.held:self.extra['checkout']=True
                 return
-        if notices:
-            self.post('xm',notices,'小芒 '+line+'。'+self.state['automatic'])
-        elif d['state'] in ('entry','possible') and time.time()>=self.x_refresh and not eligible(d):
-            # Only refresh an idle entry after a notification and never a selection or checkout.
-            self.x_refresh=time.time()+daily('xm')
-            latest=self.xread()
-            if latest['state']==d['state'] and not eligible(latest) and latest.get('idle') and latest['stamp']==d['stamp']:
-                self.xmload(latest)
-                self.next['xm']=time.time()
+        if notices:self.post('xm',notices,'小芒 '+line+'。'+self.state['automatic'])
 
     def issue(self,k,why,paused=False):
         n=self.fail[k]=self.fail.get(k,0)+1

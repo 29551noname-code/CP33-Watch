@@ -2,6 +2,7 @@
 import json, os, re, time, subprocess, threading
 from concurrent.futures import Future
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 import websocket
 from rules import URL, SHORT
@@ -13,6 +14,17 @@ IDLE_BEFORE_RELOAD="""document.hidden && !document.hasFocus() &&
 
 class BrowserError(RuntimeError):
     pass
+
+class TrialDirectory(TemporaryDirectory):
+    """Edge may still be releasing profile databases after its main process exits."""
+    def cleanup(self):
+        for delay in (.10,.25,.5,1.,2.,None):
+            try:
+                return super().cleanup()
+            except OSError as exc:
+                if delay is None or getattr(exc,'winerror',None) not in (32,33,145):
+                    raise
+                time.sleep(delay)
 
 def installed():
     """Resolve vendor executables from the standard Windows install roots."""
@@ -232,8 +244,8 @@ class Browser:
         return bool(ok)
 
     def dispose(self):
-        if self.trial and self.process and self.pipe.alive:
-            self.pipe.call('Browser.close',timeout=3)
+        if self.trial and self.process:
+            if self.pipe.alive:self.pipe.call('Browser.close',timeout=3)
             try:self.process.wait(timeout=6)
             except subprocess.TimeoutExpired:pass
         self.pipe.close()

@@ -75,7 +75,7 @@ footer{color:var(--soft);font-size:12px;margin:15px 2px;flex-wrap:wrap;gap:5px}f
 <section class="notes"><div><strong>最近弹窗</strong><span id="lastalert">暂无</span></div>
 <div><strong>静默记录</strong><span id="note">暂无</span></div></section>
 <footer><span id="id"></span><span>计划截止　2026-12-25 23:59:59</span><p>启用自动提交后，小芒任一天可买就选 1 张，两天都有优先 26 日。付款由你完成。其他平台只提醒。</p>
-<p>仅在目标票档可买或小芒订单待付款时弹窗。开售预告、验证提示和读取异常只在面板显示。自行购票前请先在控制台停止监测并核对小芒订单。</p></footer>
+<p>目标票档可买时响一声，核实小芒待付款时响两声。开售预告、验证提示和读取异常仅在面板显示。自行购票前请先停止监测并核对小芒订单。</p></footer>
 </main>
 <script>
 'use strict';
@@ -98,11 +98,12 @@ function tick(){
  put(el('now'),beijing.format(new Date()));
  const stale=!data||now-data.epoch>90;
  const ended=data&&data.phase!=='监测中';
- const bad=data?Object.values(data.sources).filter(r=>r.state==='error').length:0;
+ const expired=k=>!data?.checkout&&data?.next?.[k]!=null&&now-(data?.sources?.[k]?.last_ok_epoch??now)>(k==='xm'?90:180);
+ const bad=data?Object.entries(data.sources).filter(([k,r])=>r.state==='error'||expired(k)).length:0;
  const active=online&&!stale&&!ended;
  el('live').classList.toggle('warm',!active||bad>0);
  put(el('live'),ended?data.phase:!online?'正在重连':stale?'数据过期':bad?bad+' 项异常':'实时更新中');
- const warn=ended?'监测已暂停，以下为最后一次记录。':!online?'等待本机监测进程，当前信息可能已过期。':stale?'监测进程已超过 90 秒未报告状态，请检查专用浏览器。':bad?'存在读取异常。请按上次成功时间判断信息是否仍然有效。':'';
+ const warn=ended?'监测已暂停，以下为最后一次记录。':!online?'等待本机监测进程，当前信息可能已过期。':stale?'监测进程已超过 90 秒未报告状态，请检查专用浏览器。':expired('xm')?'小芒超过 90 秒未读取到新商品页，当前库存未知。请检查专用浏览器是否有提示或验证。':bad?'存在读取异常。请按上次成功时间判断信息是否仍然有效。':'';
  el('warning').hidden=!warn;put(el('warning'),warn);
  if(!data)return;
  const stage=data.checkout||'';
@@ -119,7 +120,8 @@ function tick(){
  for(const [k,c] of Object.entries(sources)){
    const due=data.next?.[k],s=Math.ceil(due-now);
    const txt=!active?'—':due===null?'已暂停':!due?'等待中':s<=0?(s < -45?'待复核':'检查中'):s>59?Math.floor(s/60)+'分'+String(s%60).padStart(2,'0')+'秒':s+' 秒';
-   put(c.next,txt);
+   c.when.classList.toggle('delay',expired(k));
+   put(c.next,expired(k)?'待复核':txt);
  }
 }
 window.cp33Update=d=>{
