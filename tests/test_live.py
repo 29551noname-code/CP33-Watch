@@ -589,6 +589,27 @@ class Worker(unittest.TestCase):
                 with self.assertRaises(w.order.StopOrder):od.attempt('xm')
                 self.assertEqual([call.args[1] for call in od.js.call_args_list],['open','sku'])
                 self.assertFalse(w.order.LOCK.exists())
+    def test_manual_stock_toast_preserves_original_and_never_starts_auto_checkout(self):
+        r=self.r
+        d={**self.d,'state':'panel','day':'unavailable','kind':'stockNotice','idle':False}
+        r.xmstep(d)
+        self.c.new_tab.assert_not_called()
+        self.assertEqual(r.target,'xm')
+        r.submit=False
+        w.order.LOCK.touch()
+        r.xmstep(d)
+        self.c.new_tab.assert_not_called()
+        w.order.LOCK.unlink()
+        self.c.new_tab.return_value='observer'
+        r.xmstep(d)
+        r.xmstep(d)
+        self.c.new_tab.assert_called_once_with(w.URL['xm'],background=True)
+        self.assertEqual(r.target,'observer')
+        self.c.close_tab.assert_not_called()
+        self.c.navigate.assert_not_called()
+        r.od.attempt.assert_not_called()
+        w.popup.assert_not_called()
+
     def test_owned_stock_rejection_waits_for_new_document_and_rechecks_same_person(self):
         r=self.r
         r.od.attempt=w.order.Order.attempt.__get__(r.od)

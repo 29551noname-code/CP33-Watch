@@ -46,6 +46,14 @@
        !e.querySelector('a,button,input,form,iframe,[role=button]')));
   if(modals.length){
     const dialog=modals[0];
+    // Older runs could leave the manual picker covered by this fading toast.
+    // Distinguish it from a captcha. This never authorizes a click or a reload.
+    if(!rejected&&modals.length===1&&dialog.matches('.van-toast.van-toast--text')&&
+       text(dialog)==='商品库存不足'&&dialog.textContent.trim()==='商品库存不足'&&
+       !dialog.querySelector('a,button,input,form,iframe,[role=button]')&&
+       solo('.van-popup--bottom.common-pop')&&!busyInput()&&
+       !/排队中|操作频繁|访问频繁|请完成验证|滑动验证/.test(document.body.innerText))
+      return result('panel','unavailable','stockNotice');
     const wrap=dialog.querySelector('.notice-modal-wrap');
     const ok=wrap?.querySelector('.sure-btn.confirm-btn');
     const normalized=(e)=>e?.textContent.replace(/\s/g,'');

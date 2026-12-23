@@ -827,6 +827,7 @@ class Live:
             self.extra.pop('reopen',None)
             old=None
         if order.LOCK.exists() or self.tracking or self.extra.get('checkout'):return d
+        if d.get('kind')=='stockNotice':return d
         if old is not None and d['state']=='panel' and d.get('day')=='unavailable':
             if d.get('kind')=='stockRejected' and time.time()<self.x_entry:return d
             if self.read('xm',IDLE.replace(',.van-popup--bottom','')) is not True:
@@ -882,6 +883,27 @@ class Live:
             return
         if d is None:d=self.read_xm()
         self.x_review_blocked=False
+        if d['state']=='panel' and d.get('kind')=='stockNotice':
+            self.x_review_blocked=True
+            self.next['xm']=time.time()+15
+            self.record('xm','原选票页提示商品库存不足，其他场次库存未知','attention',increment=False)
+            self.state['automatic']='已保留选票页，请本人核对。程序未提交订单。'
+            # Never attach the checkout flow to a replacement picker. Only a
+            # read-only session can use one separate background observer.
+            if (not self.submit and not self.held and not self.tracking and not order.LOCK.exists()
+                    and d.get('hidden') is True and not self.extra.get('separate_observer')):
+                self.check()
+                self.health()
+                self.ensure('xm')
+                self.extra['separate_observer']=True
+                observer=self.c.new_tab(URL['xm'],background=True)
+                if observer and observer!=self.target:
+                    self.tabs['xm']=self.target=observer
+                    self.x_old=None
+                    self.next['xm']=time.time()+1
+                    self.state['automatic']='已保留原选票页，在另一个后台标签页只读监测'
+                    log(self.state['automatic'])
+            return
         if d['state']=='notice':
             self.notice(d)
             return

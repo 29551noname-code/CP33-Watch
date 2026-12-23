@@ -208,6 +208,7 @@ def check_product_styles(c,tab,job):
       toast.className='van-popup van-popup--center van-toast van-toast--text van-fade-leave-active';
       toast.setAttribute('role','dialog');toast.innerText='商品库存不足';
     })()""")
+    assert job.xread()['kind']=='stockNotice'
     assert job.od.js(tab,'review')=='soldOut'  # A user-opened picker is never ours.
     c.evaluate(tab,"window.__cp33Opened=true")
     for stage in ('sku','review'):
