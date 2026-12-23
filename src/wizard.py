@@ -7,6 +7,7 @@ BG='#f2f6f5'
 INK='#123f3b'
 TEXT='#385754'
 DARK='#124b42'
+REVIEW_NOTE='已核实一位预选观演人，全部订单为空。启用后只尝试提交一次，确认待付款后会弹窗，由你付款。其他平台仅提醒。'
 OPTIONS={'自动选择':'auto','Microsoft Edge':'edge','Google Chrome':'chrome'}
 
 class Guide:
@@ -15,11 +16,17 @@ class Guide:
         self.area=tk.Frame(root,bg=BG,padx=23,pady=17)
         self.area.pack(fill='both')
         self.phase=''
+        self.revision=None
+        self.rechecks=0
+        self.editing=False
+        self.awaiting_check=False
         self.labels={}
         def label(key,**kw):
             self.labels[key]=tk.StringVar()
-            tk.Label(self.area,textvariable=self.labels[key],bg=BG,justify='left',anchor='w',
-                     wraplength=450,**kw).pack(fill='x',pady=(0,6))
+            widget=tk.Label(self.area,textvariable=self.labels[key],bg=BG,justify='left',anchor='w',
+                            wraplength=450,**kw)
+            widget.pack(fill='x',pady=(0,6))
+            if key=='note':self.note=widget
         label('step',fg='#297363',font=('Microsoft YaHei UI',10,'bold'))
         bar=tk.Frame(self.area,bg=BG)
         bar.pack(fill='x',pady=(0,14))
@@ -48,6 +55,7 @@ class Guide:
 
     def set_page(self,phase,n,title,body,note,first,second,alt=None):
         self.phase=phase
+        self.note.configure(height=3 if phase=='ready' else 0)
         for i,part in enumerate(self.parts):part.configure(bg='#267967' if i<n else '#d5e5e0')
         for key,value in [('step',f'使用向导    {n} / 4'),('title',title),('body',body),('note',note)]:
             self.labels[key].set(value)
@@ -57,6 +65,9 @@ class Guide:
             label,fn=pair or ('',None)
             button.configure(text=label,command=fn or (lambda:None),state='normal' if fn else 'disabled')
     def start(self,reason=''):
+        self.editing=self.awaiting_check=False
+        self.revision=None
+        self.rechecks=0
         from background import installed
         if not installed():
             self.set_page('install',1,'需要桌面浏览器','请先从官网安装 Edge 或 Chrome。安装后回到这个窗口，点击重新检测。','',
@@ -87,12 +98,42 @@ class Guide:
         else:
             self.set_page('connecting',2,'正在打开专用浏览器','请保留新窗口，稍后在这里按提示登录。','此时不会自动购票。',('连接中…',None),None,('打开控制台',self.actions['console']))
         self.actions['start'](mode,kind)
-    def update(self,state):
+    def inspect_viewer(self):
+        self.update({'setup_step':'viewer','automatic':'核对后请回到向导，点“预选已保存，重新核验”。'},
+                    manual=True)
+        self.editing=True
+        self.actions['show']('guideRoute')
+
+    def verify_viewer(self):
+        self.editing=False
+        self.awaiting_check=True
+        self.first.configure(state='disabled')
+        self.second.configure(state='disabled')
+        self.actions['recheck']()
+
+    def update(self,state,*,manual=False):
         stage=state.get('setup_step')
         if stage not in ('login','viewer','ready','locked'):return
-        o=state.get('orders','')
-        auto=state.get('automatic','')
-        message=o if stage=='login' else auto
+        message=state.get('orders' if stage=='login' else 'automatic','')
+        if not manual:
+            self.revision=state.get('setup_revision')
+            count=state.get('setup_rechecks',0)
+            if stage in ('locked','login'):
+                self.editing=self.awaiting_check=False
+            elif self.awaiting_check:
+                if count<=self.rechecks:return
+                self.awaiting_check=False
+                self.first.configure(state='normal')
+                self.second.configure(state='normal')
+            self.rechecks=count
+            if stage=='ready' and self.editing:return
+            # Hold the final layout through transient reads. Never hold its permission.
+            if self.phase in ('ready','checking') and stage in ('ready','viewer'):
+                ready=stage=='ready'
+                self.phase='ready' if ready else 'checking'
+                self.first.configure(state='normal' if ready else 'disabled')
+                self.labels['note'].set(REVIEW_NOTE if ready else '暂时无法确认，已暂停启用。'+message)
+                return
         if self.phase==stage:
             if stage!='ready':self.labels['note'].set(message)
             return
@@ -105,17 +146,16 @@ class Guide:
         elif stage=='viewer':
             self.set_page('viewer',3,'核对一位预选观演人',
                 '在小芒预选页核对并保存一位观演人。完成后回到这里复查。若商品下架或暂未开放预选，请保留监测窗口等待。',message,
-                ('打开小芒预选页',lambda:self.actions['show']('guideRoute')),
-                ('预选已保存，重新核验',self.actions['recheck']),console)
+                ('打开小芒预选页',self.inspect_viewer),
+                ('预选已保存，重新核验',self.verify_viewer),console)
         elif stage=='locked':
             self.set_page('locked',4,'请先查看小芒订单',
-                '发现订单或之前的提交记录，已禁止再次提交。请在官方订单页核实结果。',message,
+                '自动提交已暂停。请在官方订单页核实结果，重新设置前请先停止本次监测。',message,
                 ('打开小芒订单',lambda:self.actions['show']('orders')),('查看控制台',self.actions['console']))
         else:
-            self.set_page('ready',4,'核验通过，请确认购票信息',
-                '小芒已核实唯一预选观演人，全部订单为空。\n12 月 26 日或 27 日普通票，两天共 1 张，合计 108 元。两天都有票时优先 26 日。',
-                '启用后只尝试提交一次。确认待付款后会弹窗，付款由你完成。其他平台仅提醒。',
+            self.set_page('ready',4,'请确认购票信息',
+                '12 月 26 日或 27 日普通票，两天共 1 张，合计 108 元。两天都有票时优先 26 日。',REVIEW_NOTE,
                 ('确认并启用小芒自动提交',self.actions['approve']),
-                ('查看已预选观演人',lambda:self.actions['show']('guideRoute')),console)
+                ('查看已预选观演人',self.inspect_viewer),console)
     def destroy(self):
         self.area.destroy()

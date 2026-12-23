@@ -37,6 +37,7 @@ XTEXT={'delisted':'已下架 · 按钮不可用','disabled':'购买按钮不可�
        'login':'需要登录','blocked':'需要本人核验','schedule':'出现开售时间','unknown':'无法识别，已停止自动操作'}
 class Done(Exception):pass
 class Pause(Exception):pass
+class LoginRequired(Pause):pass
 class BadRead(Exception):pass
 
 def log(msg):
@@ -111,6 +112,7 @@ class Live:
         self.x_link=time.time()+900
         self.x_old=None
         self.x_ready=0
+        self.x_review_blocked=False
         self.x_orders=0
         self.x_entry=0
         self.x_auto='等候核验'
@@ -144,13 +146,16 @@ class Live:
         if self.tracking or self.held or order.LOCK.exists():return 'locked'
         if not self.submit:return 'read'
         if not self.x_orders or time.time()-self.x_orders>2100:return 'login'
-        if (self.fail.get('xm') or not order.valid_ref(self.od.reference) or
+        if (self.x_review_blocked or self.fail.get('xm') or not order.valid_ref(self.od.reference) or
                 self.x_ready<=0 or time.time()-self.x_ready>=1800):return 'viewer'
         return 'ready'
 
     def save(self):
+        step=self.setup_step()
+        if step!=self.state.get('setup_step'):
+            self.state['setup_revision']=self.state.get('setup_revision',0)+1
         self.state.update(time=stamp(),epoch=time.time(),chosen_day=self.od.day,submit_enabled=self.enabled(),
-                          setup_step=self.setup_step(),setup_pending=self.submit and not self.enabled())
+                          setup_step=step,setup_pending=self.submit and not self.enabled())
         self.state['next']={k:(None if t==float('inf') else int(t)) for k,t in self.next.items()}
         if self.x_refresh and self.next['xm']!=float('inf') and not self.fail.get('xm'):
             self.state['next']['xm']=round(self.x_refresh,3)
@@ -217,7 +222,7 @@ class Live:
         if allowed(k,url):return
         u=urlsplit(url)
         if u.hostname=='m.ecom.mgtv.com' and u.path=='/login':
-            raise Pause('小芒需要登录，请在 CP33 专用浏览器完成后返回原页')
+            raise LoginRequired('小芒需要登录，请在 CP33 专用浏览器完成后返回原页')
         if (k=='cpp' and u.scheme=='https' and u.netloc=='cp.allcpp.cn' and u.path=='/'
                 and self.read(k,"document.body?.innerText.includes('登录')") is True):
             raise Pause('CPP 票页需登录，公告单独监测')
@@ -451,13 +456,14 @@ class Live:
             self.held=True
             self.hold_reason='订单非空，核实后才能继续'
             self.alert('orders-used','小芒订单列表非空，已禁止自动提交，请查看小芒。')
-        elif result=='login':raise Pause('小芒需要登录，请在专用浏览器 完成')
+        elif result=='login':raise LoginRequired('小芒需要登录，请在专用浏览器完成')
         else:raise BadRead('订单状态待核验')
         self.next['orders']=time.time()+daily('orders')
         self.ok('orders')
         log('核验 '+self.state['orders'])
     def xread(self,old=None):
         deadline=time.monotonic()+12
+        preset_wait=None
         while True:
             self.ensure('xm')
             r=self.read('xm',XJS)
@@ -473,7 +479,17 @@ class Live:
                         self.wait(.25)
                         continue
                     raise Pause('小芒按钮被遮挡，库存未知。请查看商品页，完成验证后切回面板')
-                if r['state']=='login':raise Pause('小芒需要重新登录')
+                if r['state']=='login':raise LoginRequired('小芒需要重新登录')
+                # The footer can render before the preset badge on a restored session.
+                # Only re-read this document. Never fill a missing badge from cache.
+                if (self.submit and not self.held and r['stamp']!=self.x_old and
+                        r['state'] in ('no_store','entry','possible','ended','notice') and
+                        r.get('kind')!='delisted' and r.get('preset') is not True):
+                    now=time.monotonic()
+                    if preset_wait is None:preset_wait=min(deadline,now+1.6)
+                    if now<preset_wait:
+                        self.wait(min(.2,preset_wait-now))
+                        continue
                 return r
             if time.monotonic()>deadline:raise BadRead('小芒新页面未就绪')
             self.wait(.2)
@@ -508,8 +524,8 @@ class Live:
             self.od.reference=''
             self.x_ready=0
             return '小芒已下架，重新上架后核验预选人，哪天可买就选哪天'
-        if not d.get('preset'):
-            self.x_ready=0
+        if d.get('preset') is not True:
+            self.x_ready=min(self.x_ready,0)
             self.od.reference=''
             return '重开后需核对预选观演人，暂不能提交'
         if not self.x_orders or time.time()-self.x_orders>2100:
@@ -760,6 +776,7 @@ class Live:
             self.next['xm']=float('inf')
             return
         if d is None:d=self.read_xm()
+        self.x_review_blocked=False
         if d['state']=='notice':
             self.notice(d)
             return
@@ -783,10 +800,12 @@ class Live:
         self.next['xm']=time.time()+(.4 if d['state']=='no_store' else 1)
         if self.x_refresh>time.time():self.next['xm']=min(self.next['xm'],self.x_refresh)
         if sig==Signal.UNKNOWN:
+            self.x_review_blocked=True
             self.state['automatic']='小芒页面变化，不能提交'
             self.alert('change-xm','小芒页面出现未识别变化，请在专用浏览器核对。')
             return
         if d['state']=='panel' or not d['idle']:
+            self.x_review_blocked=True
             self.state['automatic']='选票页已打开，等待本人核对'
             self.post('xm',notices,'小芒 '+line+'，尚未下单，请核对。')
             return
@@ -802,6 +821,14 @@ class Live:
         if notices:self.post('xm',notices,'小芒 '+line+'。'+self.state['automatic'])
 
     def issue(self,k,why,paused=False):
+        if k in ('xm','orders') and isinstance(why,LoginRequired) and self.submit and not self.held:
+            # Check the account again after sign-in, without rebinding the authorized viewer.
+            self.x_orders=self.x_ready=0
+            self.od.reference=''
+            self.state['orders']=str(why)
+            if k=='xm' and self.next['orders']!=float('inf'):
+                self.next['orders']=min(self.next['orders'],time.time()+25)
+        why=str(why)
         n=self.fail[k]=self.fail.get(k,0)+1
         if self.next[k]!=float('inf'):
             delay=25 if paused else min(600,max(30,daily(k))*(2**min(n-1,4)))
@@ -878,6 +905,22 @@ class Live:
         self.jobs[k]=self.pool.submit(self.pull,k)
         return False
 
+    def recheck_setup(self):
+        if not self.submit or self.held or self.tracking or self.continuing:return
+        # An explicit viewer review needs a fresh check, even if the last one is recent.
+        # Keep session_viewer pinned. The final approval only wakes the normal poll.
+        if not self.enabled():
+            self.x_ready=0
+            self.od.reference=''
+            self.state['setup_rechecks']=self.state.get('setup_rechecks',0)+1
+            self.state['automatic']='正在重新核对预选人和订单'
+        if not self.x_orders and self.next['orders']!=float('inf'):
+            self.next['orders']=time.time()
+        if self.next['xm']!=float('inf'):
+            self.next['xm']=time.time()
+            if self.x_ready<0:self.x_ready=0
+        self.save()
+
     def run(self):
         mode='允许小芒单次待付款提交' if self.enabled() else '等待向导确认' if self.submit else '只读'
         log('开始 PID '+str(os.getpid())+'，'+mode+'，最晚至 12 月 25 日 23:59:59')
@@ -897,7 +940,7 @@ class Live:
                 if self.tracking:break
                 self.check()
                 try:self.background_page(k)
-                except (BadRead,Pause) as e:self.issue(k,str(e),isinstance(e,Pause))
+                except (BadRead,Pause) as e:self.issue(k,e,isinstance(e,Pause))
             self.save()
             last_save=time.time()
             while True:
@@ -905,14 +948,7 @@ class Live:
                 if order.LOCK.exists() and not self.tracking:self.follow_order()
                 if self.recheck is not None and self.recheck.is_set():
                     self.recheck.clear()
-                    if self.submit and not self.held and not self.tracking and not self.continuing:
-                        # A local guide click may advance a pending read, never a platform block.
-                        if not self.x_orders and self.next['orders']!=float('inf'):
-                            self.next['orders']=time.time()
-                        if self.next['xm']!=float('inf'):
-                            self.next['xm']=time.time()
-                            if self.x_ready<0:self.x_ready=0
-                        self.save()
+                    self.recheck_setup()
                 if self.tracking:
                     if time.time()>=self.receipt_at:
                         self.poll_receipt()
@@ -929,7 +965,7 @@ class Live:
                     self.local_dirty=False
                     try:
                         if not self.schedule(k):continue
-                    except Pause as e:self.issue(k,str(e),True)
+                    except Pause as e:self.issue(k,e,True)
                     except BadRead as e:self.issue(k,str(e))
                     except Done:raise
                     except Exception as e:

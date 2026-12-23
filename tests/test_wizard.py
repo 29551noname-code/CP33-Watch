@@ -34,10 +34,91 @@ class GuideTest(unittest.TestCase):
             self.actions['show'].assert_called_with(tab)
             g.second.invoke()
         self.assertEqual(self.actions['recheck'].call_count,2)
-        g.update({'setup_step':'ready'})
+        g.update({'setup_step':'ready','setup_rechecks':1})
         self.actions['approve'].assert_not_called()
         g.first.invoke()
         self.actions['approve'].assert_called_once()
+    def test_reopening_keeps_fourth_step_and_pauses_confirmation(self):
+        self.g.destroy()
+        g=self.g=Guide(self.root,'chrome',self.actions)
+        g.first.invoke()
+        g.tested('')
+        g.first.invoke()
+        g.update({'setup_step':'viewer'})
+        g.update({'setup_step':'ready','setup_revision':1})
+        self.root.update_idletasks()
+        original=(g.first['text'],g.second['text'],g.first.winfo_y(),g.first['command'])
+        for i in range(10):
+            g.update({'setup_step':'viewer','setup_revision':2*i+2,'automatic':'商品页读取中'})
+            self.root.update_idletasks()
+            self.assertIn('4 / 4',g.labels['step'].get())
+            self.assertIn('商品页读取中',g.labels['note'].get())
+            self.assertNotIn('已核实',g.labels['note'].get())
+            self.assertEqual(str(g.first['state']),'disabled')
+            g.first.invoke()
+            self.assertEqual((g.first['text'],g.second['text'],g.first.winfo_y(),g.first['command']),original)
+            g.update({'setup_step':'ready','setup_revision':2*i+3})
+            self.assertEqual(str(g.first['state']),'normal')
+        self.actions['approve'].assert_not_called()
+        self.actions['show'].assert_not_called()
+        g.first.invoke()
+        self.actions['approve'].assert_called_once()
+
+    def test_manual_review_waits_for_new_check_not_old_ready_status(self):
+        g=self.g
+        ready={'setup_step':'ready','setup_rechecks':7}
+        g.update(ready)
+        g.second.invoke()
+        self.actions['show'].assert_called_once_with('guideRoute')
+        g.update(ready)
+        self.assertEqual(g.phase,'viewer')
+        g.second.invoke()
+        g.second.invoke()
+        self.actions['recheck'].assert_called_once()
+        g.update(ready)
+        self.assertEqual(g.phase,'viewer')
+        g.update({'setup_step':'viewer','setup_rechecks':8})
+        self.assertEqual(str(g.second['state']),'normal')
+        g.update({'setup_step':'ready','setup_rechecks':8})
+        self.assertEqual(g.phase,'ready')
+        self.actions['approve'].assert_not_called()
+
+    def test_lock_or_login_preempts_review_even_while_waiting(self):
+        g=self.g
+        g.update({'setup_step':'ready'})
+        g.update({'setup_step':'viewer'})
+        g.update({'setup_step':'login','orders':'登录已过期'})
+        self.assertEqual(g.phase,'login')
+        g.update({'setup_step':'ready'})
+        g.second.invoke()
+        g.second.invoke()
+        g.update({'setup_step':'locked','setup_pending':False,'automatic':'预选人已变化'})
+        self.assertEqual(g.phase,'locked')
+        self.assertIn('预选人已变化',g.labels['note'].get())
+        g.first.invoke()
+        self.actions['show'].assert_called_with('orders')
+        self.actions['approve'].assert_not_called()
+
+    def test_console_resume_callbacks_in_hidden_window(self):
+        import main
+        from types import SimpleNamespace
+        with patch.object(main,'running',return_value=False),patch.object(main.Session,'launch') as launch:
+            main.window(SimpleNamespace(ui_test=True,browser='auto',read_only=False,submit_unpaid=False))
+            launch.assert_not_called()
+
+    def test_old_confirmation_does_not_survive_a_round_trip(self):
+        import main,os,time,tempfile
+        from pathlib import Path
+        ready=dict(setup_step='ready',setup_revision=5,phase='监测中',epoch=time.time(),
+                   pid=os.getpid(),setup_pending=True,submit_enabled=False)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(main,'STATE',Path(tmp)):
+            self.assertTrue(main.review_current(ready,5))
+            for change in (dict(setup_revision=7),dict(setup_step='viewer'),dict(phase='已停止'),
+                           dict(epoch=0),dict(pid=-1),dict(submit_enabled=True),dict(setup_pending=False)):
+                self.assertFalse(main.review_current(dict(ready,**change),5))
+            (main.STATE/'order-attempt.lock').touch()
+            self.assertFalse(main.review_current(ready,5))
+
     def test_read_only(self):
         self.g.second.invoke()
         self.actions['start'].assert_called_once_with('read','auto')

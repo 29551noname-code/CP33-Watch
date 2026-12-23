@@ -4,6 +4,7 @@ import re
 import unicodedata
 from contextlib import closing
 from html.parser import HTMLParser
+from paths import VERSION
 
 _HOST='weibo.com'
 _PATH='/2/detail/5378951611680550'
@@ -96,7 +97,7 @@ def read():
     try:
         with closing(http.client.HTTPSConnection(_HOST,timeout=5)) as conn:
             conn.request('GET',_PATH,headers={'Accept':'text/html','Accept-Encoding':'identity',
-                                               'User-Agent':'CP33Watch/1.0.2'})
+                                               'User-Agent':'CP33Watch/'+VERSION})
             resp=conn.getresponse()
             if resp.status!=200:raise OSError('公告页暂不可用')
             if (resp.getheader('Content-Type','').split(';')[0].strip().lower()!='text/html'

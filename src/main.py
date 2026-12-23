@@ -154,7 +154,7 @@ class Session:
         if self.thread and self.thread.is_alive():return
         self.error=self.note=''
         self.stopping.clear()
-        self.recheck.clear()
+        self.recheck=threading.Event()
         self.authorization=threading.Event() if setup else None
         def run():
             try:
@@ -173,6 +173,13 @@ def describe(exc):
         return '本机自检的临时文件仍被占用或无法访问。请稍后重试或换一个浏览器。自检没有提交真实订单。'
     if isinstance(exc,ValueError) and str(exc).startswith('CP33'):return str(exc)
     return '运行未完成（'+type(exc).__name__+'）。请检查浏览器后重试，或切换 Edge / Chrome。购买前请先查看小芒订单。'
+
+def review_current(state,revision):
+    return bool(revision is not None and state.get('setup_revision')==revision and
+                state.get('pid')==os.getpid() and state.get('phase')=='监测中' and
+                state.get('setup_step')=='ready' and state.get('setup_pending') and
+                not state.get('submit_enabled') and 0<=time.time()-state.get('epoch',0)<=20 and
+                not (STATE/'order-attempt.lock').exists())
 
 def window(args):
     import tkinter as tk
@@ -240,24 +247,32 @@ def window(args):
         nonlocal guide
         if guide:
             box.current(guide.box.current())
-            guide.destroy()
-            guide=None
+            if busy and app.authorization is not None and not app.authorization.is_set():
+                # Keep manual viewer review and pending acknowledgements across console visits.
+                guide.area.pack_forget()
+            else:
+                guide.destroy()
+                guide=None
         main.pack(fill='both')
     def recheck():
+        check=app.recheck
         def return_home():
-            app.show('home')
-            app.recheck.set()
+            try:app.show('home')
+            finally:check.set()
         threading.Thread(target=return_home,daemon=True).start()
         if guide:guide.labels['note'].set('已请求复查，请保留专用浏览器。')
     def approve():
-        if app.authorization is None or app.authorization.is_set():return
+        if app.authorization is None or app.authorization.is_set() or not guide or guide.phase!='ready':return
+        revision=guide.revision
+        if not review_current(status(),revision):
+            guide.labels['note'].set('核验状态已变化，尚未启用。请等待复查。')
+            return
         if not messagebox.askyesno('启用小芒单次提交',
                 '请确认已在小芒核对预选人。12 月 26 日或 27 日，108 元普通票，共 1 张。可买时将自动提交一次订单，付款由你完成。现在启用吗？',
                 default='no',parent=root):return
         s=status()
-        if (not busy or testing or not app.thread.is_alive() or s.get('pid')!=os.getpid()
-                or s.get('setup_step')!='ready' or not s.get('setup_pending')
-                or time.time()-s.get('epoch',0)>20 or app.stopping.is_set()):
+        if (not busy or testing or not app.thread.is_alive() or app.stopping.is_set()
+                or not guide or guide.phase!='ready' or not review_current(s,revision)):
             messagebox.showinfo('请重新核对','当前核验结果已变化，尚未启用。请等待复查。',parent=root)
             return
         app.authorization.set()
@@ -266,9 +281,11 @@ def window(args):
         msg.set('已确认，正在更新监测状态')
     def open_guide():
         nonlocal guide
-        if guide:return
         if busy and (not app.authorization or app.authorization.is_set()):return
         main.pack_forget()
+        if guide:
+            guide.area.pack(fill='both')
+            return
         guide=Guide(root,options[box.get()],dict(start=start,show=show,recheck=recheck,approve=approve,console=console))
         if busy:
             guide.set_page('connecting',2,'正在核对','请稍候。','',('等待核验',None),None,('返回控制台',console))
@@ -326,7 +343,7 @@ def window(args):
             if closing:root.destroy();return
             if guide:
                 if was_test:guide.tested(app.error)
-                elif app.error:guide.start(app.error)
+                elif app.error and guide.area.winfo_manager():guide.start(app.error)
                 else:console()
             msg.set('运行未完成' if app.error else '自检通过' if app.note else '已停止')
             sub.set(app.error or app.note or '当前已停止。如有提交记录，请查看小芒订单。')
@@ -334,7 +351,9 @@ def window(args):
         if not testing and active:
             s=status()
             if not busy or s.get('pid')==os.getpid():
-                if guide and busy and s.get('setup_pending'):guide.update(s)
+                if (guide and busy and s.get('phase')=='监测中' and
+                        (s.get('setup_pending') or s.get('setup_step')=='locked')):
+                    guide.update(s)
                 mode='等待向导确认' if s.get('setup_pending') else '自动提交 1 张' if s.get('submit_enabled') else '仅监测'
                 msg.set(mode+'  ·  '+str(s.get('phase','启动中')))
                 sub.set(str(s.get('automatic',''))+'\n'+str(s.get('orders',''))+'\n更新于 '+str(s.get('time','')))
@@ -353,10 +372,31 @@ def window(args):
     tick()
     if args.ui_test:
         if not guide:raise RuntimeError('Setup wizard missing')
-        for stage in ('login','viewer','ready','locked'):
+        for stage,expected in (('login','login'),('viewer','viewer'),('ready','ready'),
+                               ('viewer','checking'),('ready','ready'),('locked','locked')):
             guide.update({'setup_step':stage})
             root.update_idletasks()
-            if guide.phase!=stage or root.winfo_reqwidth()<260:raise RuntimeError('Setup wizard failed')
+            if guide.phase!=expected or root.winfo_reqwidth()<260:raise RuntimeError('Setup wizard failed')
+            if expected=='checking' and str(guide.first['state'])!='disabled':
+                raise RuntimeError('Unverified approval button')
+        # Exercise the actual console callbacks without opening any platform or authorizing.
+        busy=True
+        app.authorization=threading.Event()
+        guide.actions['show']=lambda key:None
+        guide.actions['recheck']=lambda:None
+        guide.update({'setup_step':'ready','setup_rechecks':1})
+        guide.second.invoke()
+        console()
+        open_guide()
+        guide.update({'setup_step':'ready','setup_rechecks':1})
+        if guide.phase!='viewer' or not guide.area.winfo_manager():
+            raise RuntimeError('Manual review lost on console return')
+        guide.second.invoke()
+        guide.update({'setup_step':'ready','setup_rechecks':1})
+        if guide.phase!='viewer':raise RuntimeError('Obsolete review accepted')
+        guide.update({'setup_step':'ready','setup_rechecks':2})
+        if guide.phase!='ready' or app.authorization.is_set():raise RuntimeError('Review failed')
+        busy=False
         console()
         root.update_idletasks()
         if root.winfo_reqwidth()<260:raise RuntimeError('UI layout failed')

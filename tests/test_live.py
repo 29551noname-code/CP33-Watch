@@ -192,6 +192,127 @@ class Worker(unittest.TestCase):
         gate.set()
         self.r.xmstep(self.d)
         self.r.od.attempt.assert_called_once()
+    def test_restored_listing_waits_locally_for_preset(self):
+        import threading
+        r=self.r
+        r.authorization=threading.Event()
+        r.x_old=1
+        d=dict(self.d,state='no_store',kind='next_round',age=0)
+        self.c.evaluate.side_effect=[dict(d,preset=False),dict(d,preset=False),d]
+        with patch.object(r,'wait') as wait:
+            r.xmstep(w.Live.xread(r,old=1))
+        self.assertEqual(wait.call_count,2)
+        self.assertEqual(r.setup_step(),'ready')
+        self.c.navigate.assert_not_called()
+        r.od.precheck.assert_not_called()
+        r.od.attempt.assert_not_called()
+
+    def test_persistent_missing_preset_expires_and_blocks_order(self):
+        r=self.r
+        d=dict(self.d,preset=False)
+        self.c.evaluate.return_value=d
+        with patch.object(w.time,'monotonic',side_effect=[100,100,102]),patch.object(r,'wait') as wait:
+            result=w.Live.xread(r,old=1)
+        wait.assert_called_once()
+        r.xmstep(result)
+        self.assertEqual(r.setup_step(),'viewer')
+        self.assertEqual(r.od.reference,'')
+        self.assertFalse(r.acquire(result))
+        r.od.attempt.assert_not_called()
+
+    def test_missing_badge_preserves_failed_check_cooldown(self):
+        r=self.r
+        r.od.reference=''
+        r.od.precheck.side_effect=w.order.StopOrder('cannot check')
+        r.prepare(self.d)
+        until=r.x_ready
+        self.assertLess(until,0)
+        r.prepare(dict(self.d,preset=False))
+        r.prepare(self.d)
+        self.assertEqual(r.x_ready,until)
+        r.od.precheck.assert_called_once()
+
+    def test_login_redirect_invalidates_both_checks_not_the_bound_viewer(self):
+        r=self.r
+        r.od.session_viewer=r.od.reference
+        self.c.info.side_effect=lambda k:{'url':'https://m.ecom.mgtv.com/login'}
+        with self.assertRaises(w.LoginRequired) as login:r.ensure('guideRoute')
+        r.issue('xm',login.exception,True)
+        self.assertEqual(r.setup_step(),'login')
+        self.assertEqual(r.od.reference,'')
+        self.assertEqual(r.od.session_viewer,'a'*64)
+        self.assertEqual((r.x_ready,r.x_orders),(0,0))
+        r.xmstep(self.d)
+        self.assertEqual(r.setup_step(),'login')
+        self.c.info.side_effect=lambda k:{'url':w.URL[k]}
+        r.x_orders=w.time.time()
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        r.od.refresh=Mock(return_value='b'*64)
+        r.xmstep(self.d)
+        self.assertEqual(r.setup_step(),'locked')
+        self.assertFalse(r.enabled())
+        r.od.attempt.assert_not_called()
+
+    def test_delayed_preset_cannot_mask_login_or_restriction(self):
+        for result,exc in ((dict(self.d,state='login'),w.LoginRequired),(dict(self.d,limited=True),w.Pause)):
+            self.c.evaluate.side_effect=[dict(self.d,preset=False),result]
+            with patch.object(self.r,'wait'),self.assertRaises(exc):w.Live.xread(self.r,old=1)
+            self.r.od.attempt.assert_not_called()
+
+    def test_guide_manual_recheck_rejects_different_viewer(self):
+        import threading
+        r=self.r
+        r.authorization=threading.Event()
+        r.od.session_viewer=r.od.reference
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        r.od.refresh=Mock(return_value='b'*64)
+        r.save()
+        before=r.state['setup_revision']
+        r.recheck_setup()
+        self.assertEqual(r.state['setup_step'],'viewer')
+        self.assertEqual(r.state['setup_rechecks'],1)
+        self.assertGreater(r.state['setup_revision'],before)
+        r.xmstep(self.d)
+        r.save()
+        self.assertEqual(r.state['setup_step'],'locked')
+        self.assertFalse(r.state['setup_pending'])
+        self.assertFalse(r.enabled())
+        r.od.attempt.assert_not_called()
+
+    def test_recheck_does_not_unblock_access_or_reset_approved_user(self):
+        import threading
+        r=self.r
+        r.authorization=threading.Event()
+        r.next['xm']=float('inf')
+        r.recheck_setup()
+        self.assertEqual(r.next['xm'],float('inf'))
+        r.od.reference='a'*64
+        r.x_ready=w.time.time()
+        r.authorization.set()
+        r.recheck_setup()
+        self.assertEqual(r.od.reference,'a'*64)
+        self.assertEqual(r.state['setup_rechecks'],1)
+
+    def test_guide_revision_changes_on_interruption_not_other_updates(self):
+        import threading
+        r=self.r
+        r.authorization=threading.Event()
+        r.save()
+        rev=r.state['setup_revision']
+        r.save()
+        self.assertEqual(rev,r.state['setup_revision'])
+        for transient in (dict(self.d,state='changed'),dict(self.d,state='panel',idle=False),None):
+            if transient:r.xmstep(transient)
+            else:r.issue('xm','页面加载中')
+            r.save()
+            self.assertEqual(r.state['setup_step'],'viewer')
+            r.xmstep(self.d)
+            r.save()
+            self.assertEqual(r.state['setup_step'],'ready')
+            self.assertGreater(r.state['setup_revision'],rev)
+            rev=r.state['setup_revision']
+        r.od.attempt.assert_not_called()
+
     def test_guide_missing_information_and_restart(self):
         self.r.x_orders=0
         self.assertEqual(self.r.setup_step(),'login')
