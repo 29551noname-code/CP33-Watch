@@ -11,6 +11,7 @@ from report import stamp,update
 import ticket_order as order
 import stream
 from background import Browser, open_missing, deadline
+from desktop import quiet
 
 STOP=BASE/'STOP'
 OLD=BASE/'interrupt'
@@ -47,7 +48,7 @@ def popup(text,urgent=False,dry=False):
         if urgent:args.append('--payment')
         if dry:args.append('--test-window')
         child=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
+                     stderr=subprocess.DEVNULL,**quiet())
         until=time.monotonic()+6
         while time.monotonic()<until:
             if receipt.is_file():

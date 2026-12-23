@@ -7,6 +7,7 @@ import websocket
 from rules import URL, SHORT
 from paths import STATE
 from report import write
+from desktop import MAC,browser_startup
 
 IDLE_BEFORE_RELOAD="""document.hidden && !document.hasFocus() &&
  !document.querySelector('textarea:focus,input:focus,select:focus,[contenteditable=true]:focus,.van-dialog,[role=alertdialog],iframe[src*=captcha]')"""
@@ -15,8 +16,16 @@ class BrowserError(RuntimeError):
     pass
 
 def installed():
-    """Resolve vendor executables from the standard Windows install roots."""
+    """Resolve vendor executables from the standard install roots."""
     result={}
+    if MAC:
+        for name,app in [('edge','Microsoft Edge'),('chrome','Google Chrome')]:
+            for root in (Path('/Applications'),Path.home()/'Applications'):
+                exe=root/(app+'.app')/'Contents'/'MacOS'/app
+                if exe.is_file():
+                    result[name]=exe
+                    break
+        return result
     for name,rel in [('edge','Microsoft/Edge/Application/msedge.exe'),
                      ('chrome','Google/Chrome/Application/chrome.exe')]:
         for var in ('ProgramFiles','ProgramFiles(x86)','LOCALAPPDATA'):
@@ -104,6 +113,7 @@ class Browser:
         self.sessions={}
         self.attach_lock=threading.Lock()
         self.process=None
+        self.home=None
         self.pipe=connect_profile(self.profile) if not trial else None
         if not self.pipe:
             args=[str(exe),'--user-data-dir='+str(self.profile),'--remote-debugging-port=0',
@@ -111,12 +121,8 @@ class Browser:
                   '--disable-background-mode','--new-window']
             if trial:args+=['--headless=new','--disable-background-networking','--window-size=1100,900']
             if minimized:args+=['--start-minimized']
-            startup=subprocess.STARTUPINFO()
-            if minimized:
-                startup.dwFlags|=subprocess.STARTF_USESHOWWINDOW
-                startup.wShowWindow=7
-            self.process=subprocess.Popen(args+[landing],startupinfo=startup,stdin=subprocess.DEVNULL,
-                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            self.process=subprocess.Popen(args+[landing],stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**browser_startup(minimized))
             until=time.monotonic()+22
             while not self.pipe and time.monotonic()<until:
                 time.sleep(.15)
@@ -131,6 +137,9 @@ class Browser:
         if not self.home:
             self.dispose()
             raise BrowserError('专用浏览器没有打开本地面板。')
+        if MAC and minimized:
+            window=(self.pipe.call('Browser.getWindowForTarget',{'targetId':self.home}) or {}).get('windowId')
+            if window:self.pipe.call('Browser.setWindowBounds',{'windowId':window,'bounds':{'windowState':'minimized'}})
         if not trial:write('browser.txt',self.kind)
 
     def health(self):
@@ -138,7 +147,11 @@ class Browser:
 
     def targets(self):
         data=self.pipe.call('Target.getTargets') or {}
-        return [v for v in data.get('targetInfos',[]) if v['type']=='page']
+        pages=[v for v in data.get('targetInfos',[]) if v['type']=='page']
+        # Closing the last window ends the browser on Windows. On macOS the app
+        # stays open without pages, so report the same disconnection here.
+        if MAC and self.home and 'targetInfos' in data and not pages:self.pipe.close()
+        return pages
 
     def restore(self,bindings):
         # Only reuse pages created by our app, bound to the same task.
@@ -165,8 +178,9 @@ class Browser:
 
     def info(self,tid):
         if tid not in self.tabs and tid!=self.home:return None
-        data=self.pipe.call('Target.getTargetInfo',{'targetId':tid}) or {}
-        return data.get('targetInfo')
+        found=(self.pipe.call('Target.getTargetInfo',{'targetId':tid}) or {}).get('targetInfo')
+        if not found and MAC:self.targets()
+        return found
 
     def _attach(self,tid):
         if tid not in self.tabs and tid!=self.home:return None
@@ -210,7 +224,7 @@ class Browser:
         return False
 
     def show(self,key,tabs):
-        """Only called from an explicit local click in the Windows controller."""
+        """Only called from an explicit local click in the desktop controller."""
         if self.trial or key not in ('home','orders','xm','guideRoute'):return
         tid=self.home if key=='home' else tabs.get(key)
         url=(self.info(tid) or {}).get('url','')

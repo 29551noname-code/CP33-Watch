@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import ttk
 import webbrowser
+from desktop import MAC,button,font
 
 BG='#f2f6f5'
 INK='#123f3b'
@@ -20,7 +21,7 @@ class Guide:
             self.labels[key]=tk.StringVar()
             tk.Label(self.area,textvariable=self.labels[key],bg=BG,justify='left',anchor='w',
                      wraplength=450,**kw).pack(fill='x',pady=(0,6))
-        label('step',fg='#297363',font=('Microsoft YaHei UI',10,'bold'))
+        label('step',fg='#297363',font=font(10,'bold'))
         bar=tk.Frame(self.area,bg=BG)
         bar.pack(fill='x',pady=(0,14))
         self.parts=[]
@@ -28,7 +29,7 @@ class Guide:
             part=tk.Frame(bar,bg='#d5e5e0',height=4,width=100)
             part.pack(side='left',fill='x',expand=True,padx=(0,3))
             self.parts.append(part)
-        label('title',fg=INK,font=('Microsoft YaHei UI',15,'bold'))
+        label('title',fg=INK,font=font(15,'bold'))
         label('body',fg=TEXT)
         self.middle=tk.Frame(self.area,bg=BG)
         self.middle.pack(fill='x',pady=(4,6))
@@ -37,12 +38,12 @@ class Guide:
         label('note',fg='#765029')
         self.buttons=tk.Frame(self.area,bg=BG)
         self.buttons.pack(fill='x')
-        self.first=tk.Button(self.buttons,relief='flat',fg='white',bg=DARK,activebackground='#25675a',
-              activeforeground='white',pady=9,cursor='hand2',font=('Microsoft YaHei UI',11,'bold'))
+        self.first=button(self.buttons,fg='white',bg=DARK,activebackground='#25675a',
+              activeforeground='white',pady=9,cursor='hand2',font=font(11,'bold'))
         self.first.pack(fill='x',pady=(5,3))
-        self.second=tk.Button(self.buttons,relief='flat',fg=INK,bg='#dfede8',pady=7,cursor='hand2')
+        self.second=button(self.buttons,fg=INK,bg='#dfede8',pady=7,cursor='hand2')
         self.second.pack(fill='x',pady=(3,0))
-        self.alt=tk.Button(self.area,relief='flat',fg=TEXT,bg=BG,activebackground=BG,cursor='hand2')
+        self.alt=button(self.area,fg=TEXT,bg=BG,activebackground=BG,cursor='hand2')
         self.alt.pack(pady=(5,0))
         self.start()
 
@@ -53,9 +54,9 @@ class Guide:
             self.labels[key].set(value)
         if phase=='start':self.box.pack(anchor='w')
         else:self.box.pack_forget()
-        for button,pair in ((self.first,first),(self.second,second),(self.alt,alt)):
+        for widget,pair in ((self.first,first),(self.second,second),(self.alt,alt)):
             label,fn=pair or ('',None)
-            button.configure(text=label,command=fn or (lambda:None),state='normal' if fn else 'disabled')
+            widget.configure(text=label,command=fn or (lambda:None),state='normal' if fn else 'disabled')
     def start(self,reason=''):
         from background import installed
         if not installed():
@@ -66,7 +67,7 @@ class Guide:
             return
         self.set_page('start',1,'先检查这台电脑',
             '请选择桌面浏览器。程序会在临时窗口模拟两天的购票流程，检查能否进入待付款和发出提醒。无需登录，不会产生真实订单。',
-            reason or '无需安装 Python、Codex 或浏览器扩展。',
+            reason or ('无需安装 Codex 或浏览器扩展。' if MAC else '无需安装 Python、Codex 或浏览器扩展。'),
             ('开始本机自检',self.test),('只看余票，直接开始监测',lambda:self.begin('read')),
             ('已熟悉设置，打开控制台',self.actions['console']))
     def test(self):

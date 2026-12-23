@@ -91,6 +91,17 @@ $env:PYTHONPATH = (Resolve-Path .\src).Path
 
 命令行支持 **--read-only --background** 只读运行，**--stop** 停止，**--self-test** 只做本机模拟。熟悉流程后才使用 **--submit-unpaid --background**，该组合等同于直接授权一次小芒待付款提交，会跳过图形向导。可追加 **--browser edge** 或 **--browser chrome** 选浏览器。
 
+<a id="mac-native"></a>
+## Mac 源码运行
+
+在 macOS 27.3、Apple 芯片、Chrome 159 上验证过本机模拟自检和只读监测。真实下单未验证。需要桌面版 Chrome 或 Edge，以及 [uv](https://docs.astral.sh/uv/)（**brew install uv**）。
+
+1. 双击 **CP33Watch.command**。首次运行会在项目的 .venv 里准备 Python 3.13，之后直接打开向导，步骤与 [第一次使用](#第一次使用) 相同。
+2. 监测期间程序会阻止系统因闲置而睡眠。合上盖子仍会睡眠，请接通电源并保持开盖。
+3. 关闭专用浏览器的全部窗口会停止监测，最小化不受影响。按 Command-Q 退出控制台时会先询问是否停止。
+
+数据目录是 **~/Library/Application Support/CP33Watch**，同样含登录态，请勿分享。命令行参数与 Windows 相同，例如 **./CP33Watch.command --stop**。
+
 <a id="mac-guide"></a>
 ## Mac 攻略 · 用 ChatGPT 的 Skydive 辅助查回流票
 

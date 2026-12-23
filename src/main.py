@@ -1,8 +1,7 @@
-"""CP33 Watch: Windows control window and command-line entry point."""
+"""CP33 Watch: desktop control window and command-line entry point."""
 from __future__ import annotations
 import argparse
 import json
-import msvcrt
 import os
 import sys
 import threading
@@ -11,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from paths import STATE, VERSION, ASSETS
+from desktop import MAC, Awake, button, font, lock, open_folder, unlock
 
 def parse_args():
     parser=argparse.ArgumentParser(prog='CP33Watch')
@@ -26,13 +26,10 @@ class AlreadyRunning(RuntimeError):pass
 @contextmanager
 def single():
     with (STATE/'watch.lock').open('a+b') as f:
-        f.seek(0)
-        try:msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+        try:lock(f)
         except OSError:raise AlreadyRunning('已有监测进程。请先停止旧任务。') from None
         try:yield
-        finally:
-            f.seek(0)
-            msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
+        finally:unlock(f)
 
 def running():
     try:
@@ -104,7 +101,7 @@ class Session:
         import watch,stream
         from background import Browser
         from report import write
-        with single():
+        with single(),Awake():
             if time.time()>=watch.END:
                 raise ValueError('CP33 监测已到截止时间。可继续运行离线自检。')
             # An explicit new launch may retire a previous stop flag, never the order lock.
@@ -183,12 +180,12 @@ def window(args):
     bg='#f2f6f5'
     ink='#123f3b'
     root.configure(bg=bg)
-    root.option_add('*Font',('Microsoft YaHei UI',10))
+    root.option_add('*Font',font(10))
     app=Session()
     title=tk.Frame(root,bg=ink,padx=24,pady=16)
     title.pack(fill='x')
-    tk.Label(title,text='CP33    /    上海',fg='#bce9d7',bg=ink,font=('Microsoft YaHei UI',10,'bold')).pack(anchor='w')
-    tk.Label(title,text='12 月 26 日或 27 日　普通票',fg='white',bg=ink,font=('Microsoft YaHei UI',16,'bold')).pack(anchor='w')
+    tk.Label(title,text='CP33    /    上海',fg='#bce9d7',bg=ink,font=font(10,'bold')).pack(anchor='w')
+    tk.Label(title,text='12 月 26 日或 27 日　普通票',fg='white',bg=ink,font=font(16,'bold')).pack(anchor='w')
     tk.Label(title,text='¥108  ×  1 张   ·   两天都有优先 26 日   ·   本人付款',fg='#ddf4e7',bg=ink).pack(anchor='w',pady=3)
     main=tk.Frame(root,bg=bg,padx=22,pady=15)
     main.pack(fill='both')
@@ -201,7 +198,7 @@ def window(args):
     box.pack(side='right')
     msg=tk.StringVar(value='请选择运行模式')
     sub=tk.StringVar(value='公开票页可直接监测。小芒自动提交需要登录并预选一位观演人。CPP 票页可能另需登录。')
-    tk.Label(main,textvariable=msg,bg=bg,fg=ink,font=('Microsoft YaHei UI',12,'bold'),anchor='w').pack(fill='x',pady=(16,4))
+    tk.Label(main,textvariable=msg,bg=bg,fg=ink,font=font(12,'bold'),anchor='w').pack(fill='x',pady=(16,4))
     tk.Label(main,textvariable=sub,bg=bg,fg='#456660',wraplength=420,justify='left',anchor='nw',height=4).pack(fill='x')
     buttons=tk.Frame(main,bg=bg)
     buttons.pack(fill='x')
@@ -212,7 +209,7 @@ def window(args):
     guide=None
 
     def put(text,cmd,r,c,dark=False):
-        b=tk.Button(buttons,text=text,command=cmd,relief='flat',cursor='hand2',
+        b=button(buttons,text=text,command=cmd,cursor='hand2',
                     fg='white' if dark else ink,bg=ink if dark else '#dfede8',pady=7,width=19)
         b.grid(row=r,column=c,sticky='ew',padx=3,pady=3)
         return b
@@ -297,17 +294,17 @@ def window(args):
     dashboard=put('打开实时面板',lambda:show('home'),1,1)
     login=put('小芒登录与订单',lambda:show('orders'),2,0)
     xm=put('查看小芒商品',lambda:show('xm'),2,1)
-    put('打开数据目录',lambda:os.startfile(str(STATE)),3,0)
+    put('打开数据目录',lambda:open_folder(STATE),3,0)
     halt=put('停止监测',stop_clicked,3,1)
     links=tk.Frame(main,bg=bg)
     links.pack(fill='x',pady=(4,0))
-    setup_button=tk.Button(links,text='打开使用向导',command=open_guide,fg=ink,bg=bg,relief='flat',cursor='hand2')
+    setup_button=button(links,text='打开使用向导',command=open_guide,fg=ink,bg=bg,cursor='hand2')
     setup_button.pack(side='left')
     if (ASSETS/'licenses').is_dir():
-        tk.Button(links,text='开源许可',command=lambda:os.startfile(str(ASSETS/'licenses')),
-                  fg=ink,bg=bg,relief='flat',cursor='hand2').pack(side='right')
+        button(links,text='开源许可',command=lambda:open_folder(ASSETS/'licenses'),
+                  fg=ink,bg=bg,cursor='hand2').pack(side='right')
     tk.Label(main,text='只在有票或确认待付款时弹窗。监测时可最小化此窗口。',fg='#486b64',bg=bg,
-              font=('Microsoft YaHei UI',9)).pack(anchor='w',pady=(13,2))
+              font=font(9)).pack(anchor='w',pady=(13,2))
     def tick():
         nonlocal busy,testing
         if busy and not app.thread.is_alive():
@@ -340,6 +337,10 @@ def window(args):
         for b in (dashboard,halt):b.configure(state='normal' if active else 'disabled')
         root.after(800,tick)
     root.protocol('WM_DELETE_WINDOW',close)
+    if MAC:
+        # Command-Q must follow the same stop confirmation as the close button.
+        root.createcommand('::tk::mac::Quit',close)
+        root.createcommand('::tk::mac::ReopenApplication',root.deiconify)
     if not (args.read_only or args.submit_unpaid) and (args.ui_test or not running()):open_guide()
     tick()
     if args.ui_test:

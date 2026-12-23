@@ -3,7 +3,10 @@ import os, sys
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent
-STATE = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'CP33Watch'
+if sys.platform == 'darwin':
+    STATE = Path.home() / 'Library' / 'Application Support' / 'CP33Watch'
+else:
+    STATE = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'CP33Watch'
 FROZEN = getattr(sys, 'frozen', False)
 VERSION = '1.0.0'
 if not FROZEN:
