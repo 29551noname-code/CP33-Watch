@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 import webbrowser
 from desktop import MAC,button,font
+import tickets
 
 BG='#f2f6f5'
 INK='#123f3b'
@@ -35,6 +36,9 @@ class Guide:
         self.middle.pack(fill='x',pady=(4,6))
         self.box=ttk.Combobox(self.middle,values=list(OPTIONS),state='readonly',width=25)
         self.box.current(list(OPTIONS.values()).index(kind))
+        self.count=ttk.Combobox(self.middle,values=list(tickets.OPTIONS),state='readonly',width=25)
+        self.count.current(tickets.load()-1)
+        self.count.bind('<<ComboboxSelected>>',lambda e:tickets.save(tickets.OPTIONS[self.count.get()]))
         label('note',fg='#765029')
         self.buttons=tk.Frame(self.area,bg=BG)
         self.buttons.pack(fill='x')
@@ -52,8 +56,9 @@ class Guide:
         for i,part in enumerate(self.parts):part.configure(bg='#267967' if i<n else '#d5e5e0')
         for key,value in [('step',f'使用向导    {n} / 4'),('title',title),('body',body),('note',note)]:
             self.labels[key].set(value)
-        if phase=='start':self.box.pack(anchor='w')
-        else:self.box.pack_forget()
+        for box in (self.box,self.count):
+            if phase=='start':box.pack(anchor='w',pady=(0,6))
+            else:box.pack_forget()
         for widget,pair in ((self.first,first),(self.second,second),(self.alt,alt)):
             label,fn=pair or ('',None)
             widget.configure(text=label,command=fn or (lambda:None),state='normal' if fn else 'disabled')
@@ -104,8 +109,9 @@ class Guide:
                 ('打开小芒登录与订单',lambda:self.actions['show']('orders')),
                 ('已登录，检查订单',self.actions['recheck']),console)
         elif stage=='viewer':
-            self.set_page('viewer',3,'核对一位预选观演人',
-                '在小芒预选页核对并保存一位观演人。完成后回到这里复查。若商品下架或暂未开放预选，请保留监测窗口等待。',message,
+            who='一位' if tickets.load()==1 else '两位'
+            self.set_page('viewer',3,f'核对{who}预选观演人',
+                f'在小芒预选页核对并保存{who}观演人，人数要正好。完成后回到这里复查。若商品下架或暂未开放预选，请保留监测窗口等待。',message,
                 ('打开小芒预选页',lambda:self.actions['show']('guideRoute')),
                 ('预选已保存，重新核验',self.actions['recheck']),console)
         elif stage=='locked':
@@ -113,8 +119,9 @@ class Guide:
                 '发现订单或之前的提交记录，已禁止再次提交。请在官方订单页核实结果。',message,
                 ('打开小芒订单',lambda:self.actions['show']('orders')),('查看控制台',self.actions['console']))
         else:
+            n=tickets.load()
             self.set_page('ready',4,'核验通过，请确认购票信息',
-                '小芒已核实唯一预选观演人，全部订单为空。\n12 月 26 日或 27 日普通票，两天共 1 张，合计 108 元。两天都有票时优先 26 日。',
+                f'小芒已核实{tickets.people(n)}预选观演人，全部订单为空。\n12 月 26 日或 27 日普通票，同一天共 {n} 张，合计 {tickets.FEE*n} 元。两天都有票时优先 26 日。',
                 '启用后只尝试提交一次。确认待付款后会弹窗，付款由你完成。其他平台仅提醒。',
                 ('确认并启用小芒自动提交',self.actions['approve']),
                 ('查看已预选观演人',lambda:self.actions['show']('guideRoute')),console)

@@ -1,9 +1,10 @@
 // Return only a status code or a one-session, salted comparison value. No form values leave the page.
-(async function cp33Unpaid(action, salt, reference, days=[26], bound=null) {
+(async function cp33Unpaid(action, salt, reference, days=[26], bound=null, count=1) {
   const host=location.origin==='https://m.ecom.mgtv.com', path=location.pathname;
   if(!host) return 'foreign';
   if(!Array.isArray(days)||days[0]!==26||!(days.length===1||days.length===2&&days[1]===27)||
-     (bound!==null&&!days.includes(bound)))return 'mismatch';
+     (bound!==null&&!days.includes(bound))||![1,2].includes(count))return 'mismatch';
+  const sum=108*count;
   const tag=(state,day)=>days.length===1?state:state+':'+day;
   function orderDay(s){
     if(/20(?!26)\d\d[.\/年-]12[.\/月-]2[67]|套组|套装|套票|双人票|双日|(?<!普)通票|VIP票|贵宾票|学生票|儿童票|优先票|非普通票|12(?:月|[.\/-])2[67]日?[~～至、—-]2[67]/i.test(s))return null;
@@ -21,7 +22,7 @@
   const single=(s,r=document)=>{let a=list(s,r);return a.length===1?a[0]:null};
   const strip=s=>(s||'').replace(/\s+/g,'');
   const txt=e=>strip(e?.innerText);
-  const disabled=e=>!visible(e)||!!e.closest('[disabled],[aria-disabled=true],.disabled,.is-disabled,.no_store,.sold-out,.no-stock')||/disable|sold[-_]?out|no[-_]?stock|no[-_]?store|unavailable/i.test(String(e.className))||getComputedStyle(e).pointerEvents==='none';
+  const disabled=e=>!visible(e)||!!e.closest('[disabled],[aria-disabled=true],.disabled,.is-disabled,.no_store,.sold-out,.no-stock,.out-stock')||/disable|sold[-_]?out|out[-_]?stock|no[-_]?stock|no[-_]?store|unavailable/i.test(String(e.className))||getComputedStyle(e).pointerEvents==='none';
   const safe=e=>{
     if(disabled(e)||e.closest('a, [download], [formaction]'))return false;
     const r=e.getBoundingClientRect();
@@ -61,9 +62,9 @@
     if(!date)return 'existing';
     const fees=[...item.matchAll(/[¥￥]\s*(\d+(?:\.\d+)?)/g)].map(m=>Number(m[1]));
     const totals=[...item.matchAll(/(?:合计|总计|实付|应付|需支付|订单总额)(?:金额|款)?\s*[：:]?\s*[¥￥]?\s*(\d+(?:\.\d+)?)/g)];
-    if(!fees.includes(108)||fees.some(n=>n!==108&&n!==0)||totals.some(m=>Number(m[1])!==108))return 'existing';
+    if(!(fees.includes(108)||fees.includes(sum))||fees.some(n=>n!==108&&n!==sum&&n!==0)||totals.some(m=>Number(m[1])!==sum))return 'existing';
     const amounts=[...item.matchAll(/(?:[×xX✕]|数量\s*[：:]?|共计?)\s*(\d+)\s*(?:张|件|份)?/g)];
-    if(!amounts.length||amounts.some(m=>Number(m[1])!==1)||/(?:[2-9]|\d{2,})\s*(?:张|件|份)票?/.test(item))return 'existing';
+    if(!amounts.length||amounts.some(m=>Number(m[1])!==count)||(count===1?/(?:[2-9]|\d{2,})\s*(?:张|件|份)票?/:/(?:[3-9]|\d{2,})\s*(?:张|件|份)票?/).test(item))return 'existing';
     const waiting=(compact.match(/待支付|待付款|等待(?:买家)?付[款钱]|等待支付/g)||[]).length;
     const paid=/已付款|已支付|交易成功|支付成功/.test(compact);
     const ended=/已取消|已关闭|交易关闭|支付超时|已过期|支付已失效/.test(compact);
@@ -76,12 +77,15 @@
     if(path!=='/grab-guide'||query.getAll('goods_id').join()!=='279514'||query.getAll('act_id').join()!=='1096')return 'wrong';
     const v=single('.presets-viewer');
     if(!v)return 'loading';
-    const lines=list('.spec-info .item-line',v).map(txt);
-    if(txt(single('.presets-ok .text',v))!=='已预选'||lines.length!==2||!lines[0].startsWith('观演人')||!lines[1].startsWith('身份证'))return 'viewer';
-    const value=await signature(lines[0].split(/[：:]/).pop(),lines[1].split(/[：:]/).pop());
-    return value||'viewer';
+    // The page renders one .spec-info block with two lines for each saved person.
+    const people=list('.spec-info',v).map(e=>list('.item-line',e).map(txt));
+    if(txt(single('.presets-ok .text',v))!=='已预选'||people.length!==count||list('.spec-info .item-line',v).length!==2*count||
+       people.some(lines=>lines.length!==2||!lines[0].startsWith('观演人')||!lines[1].startsWith('身份证')))return 'viewer';
+    const values=[];
+    for(const lines of people)values.push(await signature(lines[0].split(/[：:]/).pop(),lines[1].split(/[：:]/).pop()));
+    return values.every(Boolean)&&new Set(values).size===count?values.sort().join(''):'viewer';
   }
-  if(!/^[a-f0-9]{64}$/.test(reference||''))return 'viewer';
+  if(!/^(?:[a-f0-9]{64})+$/.test(reference||'')||reference.length!==64*count)return 'viewer';
   if(action==='open'){
     if(list('.footer-info_goods_down').length||/已下架|备货中|已售罄/.test(txt(single('.m-footer__content-right'))))return 'noEntry';
     if(!detail||document.title!==title||txt(single('.ticket-time'))!=='12.26~12.27'||txt(single('.ticket-content-box .address-box .left'))!=='国家会展中心（上海）'||!exactFee(single('.ticket-content-box .base-info .price-wrap')))return 'mismatch';
@@ -108,9 +112,10 @@
       const el=group[0];
       if(!el||disabled(el)||/售罄|售完|售空|抢光|无票|缺货|无货|备货中|不可售/.test(txt(el)))continue;
       if(txt(el).toLowerCase()!==label)return 'ambiguous';
+      if((window.__cp33Few||[]).includes(date))continue;
       options.push({el,date});
     }
-    if(!options.length)return 'noDay';
+    if(!options.length)return window.__cp33Few?'few':'noDay';
     const {el:day,date}=options.find(o=>o.date===window.__cp33Day)||options[0];
     if(bound!==null&&date!==bound)return 'mismatch';
     if(!day.classList.contains('active')){
@@ -119,7 +124,18 @@
       window.__cp33Day=date;day.click();return 'loading';
     }
     const qty=single('input',box);
-    if(single('.sku-item.active',box)!==day||!qty||qty.value!=='1'||!['text','number','tel'].includes(qty.type))return 'qty';
+    if(single('.sku-item.active',box)!==day||!qty||!['text','number','tel'].includes(qty.type))return 'qty';
+    if(count===2&&qty.value==='1'){
+      // One step up for this day, at most once. A greyed-out plus means the
+      // stock or the account limit does not allow two.
+      if(window.__cp33Plus===date)return 'loading';
+      const plus=single('.m-steper__plus',box);
+      if(!plus)return 'qty';
+      if(disabled(plus)){window.__cp33Few=[...(window.__cp33Few||[]),date];return options.length>1?'loading':'few';}
+      if(!safe(plus))return 'blocked';
+      window.__cp33Plus=date;plus.click();return 'loading';
+    }
+    if(qty.value!==String(count))return 'qty';
     if(list('.sku-item',box).length>2||/预约|取消|需加购|确认支付|开通会员|自动扣款/.test(txt(box)))return 'ambiguous';
     const go=single('.footer-btn',box);
     if(!go||!/^(确定|确认|立即购买|立即购票|下一步|确认购票|确认购买|确认选票)$/.test(txt(go))||go.closest('form')||!safe(go))return 'handoff';
@@ -138,20 +154,26 @@
   if(/免密|自动扣|免付|代扣|自动续|开通会员|下单即扣|支付并|立即支付|确认支付|免输入密码|去支付|确认付款|添加观演人后|收货地址|运费险|库存不足|选票已失效|已售完|售罄|缺货|无票/.test(text))return 'handoff';
   if(list('.van-overlay,.van-popup--bottom,[role=dialog]:not(.van-toast--loading)').length)return 'blocked';
   const quantities=[...body.matchAll(/(?:[×xX✕]|数量\s*[：:]?|共计?|合计数量\s*[：:]?)\s*(\d+)(?:\s*[张件份])?(?![0-9])/g)].map(m=>m[1]);
-  if(!quantities.length||quantities.some(n=>n!=='1')||/[2-9]\s*(?:张|份|位观演人)/.test(body))return 'qty';
+  if(!quantities.length||quantities.some(n=>n!==String(count))||(count===1?/[2-9]\s*(?:张|份|位观演人)/:/(?:[3-9]|\d{2,})\s*(?:张|份|位观演人)/).test(body))return 'qty';
   const money=[...body.matchAll(/[¥￥]\s*(\d+(?:\.\d+)?)/g)].map(m=>Number(m[1]));
-  const total=[...body.matchAll(/(?:实付款?|应付(?:金额)?|合计(?:金额)?|总计|须支付|需支付|订单金额|总金额)\s*[：:]?\s*[¥￥]\s*(\d+(?:\.\d+)?)/g)];
-  if(!total.length||total.some(m=>Number(m[1])!==108)||money.some(x=>x!==0&&x!==108))return 'price';
+  const total=[...body.matchAll(/(?:实付(?:款|金额|款金额)?|应付(?:金额)?|合计(?:金额)?|总计|须支付|需支付|订单金额|总金额)\s*[：:]?\s*[¥￥]\s*(\d+(?:\.\d+)?)/g)];
+  if(!total.length||total.some(m=>Number(m[1])!==sum)||money.some(x=>x!==0&&x!==108&&x!==sum))return 'price';
   if(!text.includes('观演人')&&!text.includes('观众')&&!text.includes('入场人'))return 'viewer';
   const cards=[...body.matchAll(/\d{1,8}[*＊]{2,}[0-9xX]{2,8}/g)].filter(m=>m[0].length>=13||/身份证|证件/.test(body.slice(Math.max(0,m.index-18),m.index)));
-  if(cards.length!==1)return 'viewer';
-  const before=body.slice(Math.max(0,cards[0].index-85),cards[0].index);
+  if(cards.length!==count)return 'viewer';
+  const saved=reference.match(/.{64}/g),found=new Set();
+  for(const card of cards){
+  const before=body.slice(Math.max(0,card.index-85),card.index);
   const names=before.split(/[\s：:,，|/（）()·•]+|观演人|观众|入场人|身份证号?|姓名|证件号码?/g).filter(x=>/^[\u3400-\u9fff]{2,12}$/.test(x));
-  let same=false;
   for(const name of new Set(names)){
-    if((await signature(name,cards[0][0]))===reference){same=true;break;}
+    const value=await signature(name,card[0]);
+    if(saved.includes(value)){found.add(value);break;}
   }
-  if(!same)return 'viewer';
+  }
+  if(found.size!==count)return 'viewer';
+  // The site only shows this box while a required agreement exists, and then
+  // ignores the submit button until the buyer ticks it. That consent is theirs.
+  if(list('.p-order-confirm__footer-info.checkbox').length)return 'agreement';
   const buttons=list('button,[role=button],.van-button,.submit-btn,.footer-btn,.btn,.order-submit,.submit,div,span').filter(e=>txt(e)==='提交订单');
   const targets=buttons.filter(e=>!buttons.some(other=>other!==e&&e.contains(other)));
   if(targets.length!==1||!safe(targets[0])||targets[0].closest('[aria-disabled=true],a,.disabled,[disabled]'))return 'blocked';

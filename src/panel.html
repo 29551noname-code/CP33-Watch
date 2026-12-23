@@ -74,7 +74,7 @@ footer{color:var(--soft);font-size:12px;margin:15px 2px;flex-wrap:wrap;gap:5px}f
 </section>
 <section class="notes"><div><strong>最近弹窗</strong><span id="lastalert">暂无</span></div>
 <div><strong>静默记录</strong><span id="note">暂无</span></div></section>
-<footer><span id="id"></span><span>计划截止　2026-12-25 23:59:59</span><p>启用自动提交后，小芒任一天可买就选 1 张，两天都有优先 26 日。付款由你完成。其他平台只提醒。</p>
+<footer><span id="id"></span><span>计划截止　2026-12-25 23:59:59</span><p>启用自动提交后，小芒任一天可买就按设定张数提交一次，两天都有优先 26 日。付款由你完成。其他平台只提醒。</p>
 <p>仅在目标票档可买或小芒订单待付款时弹窗。开售预告、验证提示和读取异常只在面板显示。自行购票前请先在控制台停止监测并核对小芒订单。</p></footer>
 </main>
 <script>
@@ -106,7 +106,7 @@ function tick(){
  el('warning').hidden=!warn;put(el('warning'),warn);
  if(!data)return;
  const stage=data.checkout||'';
- put(el('mode'),!active?'未实时连接':stage&&['submitted','uncertain','checking','cashier','pending','paid','closed','rejected'].includes(stage)?'只查单':data.setup_pending?'等待向导确认':data.submit_enabled?'自动提交 1 张':'只监测');
+ put(el('mode'),!active?'未实时连接':stage&&['submitted','uncertain','checking','cashier','pending','paid','closed','rejected'].includes(stage)?'只查单':data.setup_pending?'等待向导确认':data.submit_enabled?'自动提交 '+(data.ticket_limit||1)+' 张':'只监测');
  const status={sku:'正在选票',review:'核对观演人、票数与金额',submitted:'已点击提交，等待回执',uncertain:'提交结果待核实',cashier:'出现收款或下单提示，正在查单',rejected:'页面提示失败，核实订单中',checking:'查单中，尚未确认待付款',pending:'已核实待付款',paid:'已付款',closed:'订单已失效','review-needed':'请本人核对原页'};
  put(el('checkoutStage'),!active?'最后记录，当前未实时更新':status[stage]||data.automatic);
  const step=({sku:1,review:2,submitted:3,uncertain:3,cashier:3,rejected:3,checking:3,pending:4,paid:5})[stage]??(stage?-1:0);
@@ -139,7 +139,7 @@ window.cp33Update=d=>{
  const chosen=[26,27].includes(d.chosen_day)?d.chosen_day:null;
  const both=d.days?.join(',')==='26,27';
  put(el('targetDay'),chosen?'12 月 '+chosen+' 日　普通票':both?'12 月 26 日或 27 日　普通票':'12 月 26 日　普通票');
- put(el('limit'),chosen?'DAY '+(chosen-25)+' · 1 张':both?'任选一天 · 共 1 张':'DAY 1 · 1 张');
+ put(el('limit'),chosen?'DAY '+(chosen-25)+' · '+(data.ticket_limit||1)+' 张':both?'任选一天 · 共 '+(data.ticket_limit||1)+' 张':'DAY 1 · '+(data.ticket_limit||1)+' 张');
  put(el('choose'),chosen?'已选 '+chosen+' 日':both?'选可买日':'选 26 日');
  put(el('auto'),d.automatic);put(el('orders'),d.orders);put(el('lastalert'),d.last_alert);
  put(el('note'),d.note||'暂无');

@@ -17,7 +17,7 @@ root.title('CP33 · 请立即核对小芒订单' if payment else 'CP33 · 普通
 root.attributes('-topmost',True)
 root.resizable(False,False)
 root.configure(bg='#f4f6fa')
-tk.Label(root,text='CP33    上海    /    普通票    /    108 元 × 1',font=font(11,'bold'),bg='#164842',fg='white',padx=20,pady=12).pack(fill='x')
+tk.Label(root,text='CP33    上海    /    普通票    /    108 元',font=font(11,'bold'),bg='#164842',fg='white',padx=20,pady=12).pack(fill='x')
 tk.Label(root,text=sys.argv[1],font=font(12),justify='left',bg='#f4f6fa',fg='#14233b',wraplength=440,padx=20,pady=20).pack()
 tk.Button(root,text='知道了',command=root.destroy,width=12).pack(pady=(0,15))
 root.update()

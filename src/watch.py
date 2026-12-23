@@ -10,12 +10,13 @@ from rules import (BASE,ROOT,END,URL,SHORT,NAMES,B,XM,TZ,Signal,Watch,DAYS,B_TAR
 from report import stamp,update
 import ticket_order as order
 import stream
+from tickets import FEE,people
 from background import Browser, open_missing, deadline
 from desktop import quiet
 
 STOP=BASE/'STOP'
 OLD=BASE/'interrupt'
-POPUP_TAGS=frozenset({'b-check_label','xm-candidate','pending','stock-cpp','stock-trip','stock-qgm'})
+POPUP_TAGS=frozenset({'b-check_label','xm-candidate','xm-takeover','pending','stock-cpp','stock-trip','stock-qgm'})
 SOURCES=(ROOT/'sources.js').read_text(encoding='utf8')
 BJS=(ROOT/'bili.js').read_text(encoding='utf8')
 _probe=(ROOT/'return_state.js').read_text(encoding='utf8').strip()
@@ -72,15 +73,15 @@ def daily(k,down=False):
     return period(k,datetime.now(TZ).hour,down)
 
 class Live:
-    def __init__(self,c,tabs,submit,db=BASE/'history.sqlite',*,authorization=None,recheck=None):
+    def __init__(self,c,tabs,submit,db=BASE/'history.sqlite',*,authorization=None,recheck=None,count=1):
         self.c,self.tabs,self.submit=c,tabs,submit
         self.authorization,self.recheck=authorization,recheck
         self.old=mod(OLD)
         self.state=dict(phase='启动检查',automatic='等待核对' if submit else '只读模式',
              orders='未核验',last_alert='暂无',sources={},pid=os.getpid())
         self.db=Watch(str(db),120)
-        self.od=order.Order(c,log,self.check,orders_tab=tabs['orders'],viewer_tab=tabs['guideRoute'],days=DAYS)
-        self.state.update(days=list(DAYS),ticket_limit=1,version=VERSION)
+        self.od=order.Order(c,log,self.check,orders_tab=tabs['orders'],viewer_tab=tabs['guideRoute'],days=DAYS,count=count)
+        self.state.update(days=list(DAYS),ticket_limit=self.od.count,version=VERSION)
         self.od.progress=self.checkout_progress
         self.tracking=False
         self.receipt_checks=0
@@ -160,7 +161,7 @@ class Live:
         log('提醒 '+msg)
         self.state['last_alert']=stamp()+' '+msg
         self.save()
-        if popup(msg,urgent=tag=='pending'):
+        if popup(msg,urgent=tag in ('pending','xm-takeover')):
             self.alerted[tag]=(msg,time.time())
             return True
         log('桌面窗口未确认')
@@ -427,7 +428,7 @@ class Live:
         if not d.get('preset'):
             self.x_ready=0
             self.od.reference=''
-            return '重开后需核对预选观演人，暂不能提交'
+            return f'重开后需核对{people(self.od.count)}预选观演人，暂不能提交'
         if not self.x_orders or time.time()-self.x_orders>2100:
             return '订单列表待刷新，暂不能提交'
         if not self.od.reference or time.time()-self.x_ready>=1800:
@@ -449,7 +450,7 @@ class Live:
                 self.ensure('orders')
                 return '未通过观演人与订单核验，不能自动提交'
         if not self.enabled():return '核验通过 · 请回到向导确认是否启用自动提交'
-        return '小芒已就绪 · 任一天可买就提交 1 张，付款由你完成'
+        return f'小芒已就绪 · 任一天可买就提交 {self.od.count} 张，付款由你完成'
 
     def acquire(self,d):
         # Only the dedicated Xiaomang product can reach this path.
@@ -477,7 +478,7 @@ class Live:
         self.state['checkout']=stage
         self.state['automatic']={
             'sku':'已打开购买入口，正在核对 26 日和 27 日普通票',
-            'review':'正在核对'+(f' {self.od.day} 日' if self.od.day else '')+'订单、观演人、1 张票及合计 108 元',
+            'review':'正在核对'+(f' {self.od.day} 日' if self.od.day else '')+f'订单、观演人、{self.od.count} 张票及合计 {FEE*self.od.count} 元',
             'submitted':'已点提交，正在查单。请勿再次提交。',
             'uncertain':'未收到点击回执，正在查单。请勿再次提交。',
             'cashier':'已出现收款或下单提示，请查看小芒。正在核实待付款订单。',
@@ -506,6 +507,8 @@ class Live:
             self.hold_reason=why
             self.state.update(checkout='review-needed',automatic='小芒需要本人核对 · '+why)
             self.alert('xstop','小芒 '+why+' 已保留原页面，未自动提交。')
+            # The ticket may still be selectable, so only the buyer can finish in time.
+            self.alert('xm-takeover','小芒需要你马上接手。'+why+' 程序不会再自动提交，请打开专用浏览器里的小芒商品页继续。',86400)
             return
         self.continuing=outcome=='waiting'
         if self.continuing:
@@ -553,11 +556,11 @@ class Live:
             delay=15
             if not self.confirmed:
                 self.confirmed='pending'
-                self.record('xm',f'已核实待付款 · {day} 日 108 元 × 1','positive',URL['orders'],increment=False)
-            self.state.update(checkout='pending',orders=stamp()+f' · 已核实 {day} 日 108 元 1 张待付款订单',
+                self.record('xm',f'已核实待付款 · {day} 日 108 元 × {self.od.count}','positive',URL['orders'],increment=False)
+            self.state.update(checkout='pending',orders=stamp()+f' · 已核实 {day} 日 {self.od.count} 张、合计 {FEE*self.od.count} 元待付款订单',
                               automatic='请立即在小芒核对订单并付款。后台只查单，不会付款。')
             if 'pending' not in self.alerted:
-                self.alert('pending',f'已在小芒订单列表核实 CP33 12 月 {day} 日 108 元 1 张待付款。请立即打开小芒订单，核对后自行付款，留意页面倒计时。',86400)
+                self.alert('pending',f'已在小芒订单列表核实 CP33 12 月 {day} 日 {self.od.count} 张待付款，合计 {FEE*self.od.count} 元。请立即打开小芒订单，核对后自行付款，留意页面倒计时。',86400)
         elif result in ('paid','closed'):
             self.confirmed=result
             status='已付款' if result=='paid' else '订单已取消、关闭或过期'
@@ -575,6 +578,8 @@ class Live:
             if (not self.cashier and self.receipt_checks==1) or result in ('login','blocked') or (
                     self.receipt_checks>=3 and not self.confirmed and 'verify-order' not in self.alerted):
                 self.alert('verify-order','小芒'+label+'。请立即打开订单核对，后台会继续查单，不会重复提交或付款。',1800)
+                if self.receipt_checks>=3 and not self.confirmed:
+                    self.alert('xm-takeover','小芒订单可能已提交，但程序还没查到待付款。请立即打开小芒订单核对，如有待付款请自行付款。',86400)
         self.receipt_at=time.time()+delay
         self.next['orders']=self.receipt_at
         self.save()

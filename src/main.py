@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from paths import STATE, VERSION, ASSETS
+import tickets
 from desktop import MAC, Awake, button, font, lock, open_folder, unlock
 
 def parse_args():
@@ -76,7 +77,7 @@ def selftest(kind):
             raise RuntimeError('Notification window failed')
         result['notification_window']='已验证隐藏测试窗口'
         for day in (26,27):
-            result['orders'].append(rehearsal.run(day,browser))
+            result['orders'].append(rehearsal.run(day,browser,tickets.load()))
             write_report()
         result['ok']=True
     except Exception as exc:
@@ -123,7 +124,7 @@ class Session:
                 self.tabs=self.browser.restore(old if isinstance(old,dict) else {})
                 write('tabs.json',json.dumps(self.tabs))
                 if self.stopping.is_set():watch.STOP.touch()
-                job=watch.Live(self.browser,self.tabs,auto,authorization=self.authorization,recheck=self.recheck)
+                job=watch.Live(self.browser,self.tabs,auto,authorization=self.authorization,recheck=self.recheck,count=tickets.load())
                 job.run()
             except Exception as exc:
                 data=status()
@@ -186,7 +187,7 @@ def window(args):
     title.pack(fill='x')
     tk.Label(title,text='CP33    /    上海',fg='#bce9d7',bg=ink,font=font(10,'bold')).pack(anchor='w')
     tk.Label(title,text='12 月 26 日或 27 日　普通票',fg='white',bg=ink,font=font(16,'bold')).pack(anchor='w')
-    tk.Label(title,text='¥108  ×  1 张   ·   两天都有优先 26 日   ·   本人付款',fg='#ddf4e7',bg=ink).pack(anchor='w',pady=3)
+    tk.Label(title,text='¥108 / 张   ·   两天都有优先 26 日   ·   本人付款',fg='#ddf4e7',bg=ink).pack(anchor='w',pady=3)
     main=tk.Frame(root,bg=bg,padx=22,pady=15)
     main.pack(fill='both')
     row=tk.Frame(main,bg=bg)
@@ -196,8 +197,18 @@ def window(args):
     box=ttk.Combobox(row,values=list(options),state='readonly',width=20)
     box.current(list(options.values()).index(args.browser))
     box.pack(side='right')
+    line=tk.Frame(main,bg=bg)
+    line.pack(fill='x',pady=(8,0))
+    tk.Label(line,text='小芒张数',fg=ink,bg=bg).pack(side='left')
+    amount=ttk.Combobox(line,values=list(tickets.OPTIONS),state='readonly',width=20)
+    amount.current(tickets.load()-1)
+    amount.pack(side='right')
+    def pick(event=None):
+        tickets.save(tickets.OPTIONS[amount.get()])
+        name_auto()
+    amount.bind('<<ComboboxSelected>>',pick)
     msg=tk.StringVar(value='请选择运行模式')
-    sub=tk.StringVar(value='公开票页可直接监测。小芒自动提交需要登录并预选一位观演人。CPP 票页可能另需登录。')
+    sub=tk.StringVar(value='公开票页可直接监测。小芒自动提交需要登录并预选观演人，人数与张数一致。CPP 票页可能另需登录。')
     tk.Label(main,textvariable=msg,bg=bg,fg=ink,font=font(12,'bold'),anchor='w').pack(fill='x',pady=(16,4))
     tk.Label(main,textvariable=sub,bg=bg,fg='#456660',wraplength=420,justify='left',anchor='nw',height=4).pack(fill='x')
     buttons=tk.Frame(main,bg=bg)
@@ -222,8 +233,9 @@ def window(args):
             console()
             messagebox.showinfo('已在运行','本机已有任务。可打开面板查看或先停止旧任务。',parent=root)
             return
+        n=tickets.load()
         if mode=='auto' and not messagebox.askyesno('启用小芒自动提交',
-              '上海 CP33，12 月 26 日或 27 日普通票，共 1 张，合计 108 元。\n\n确认使用专用浏览器中唯一的预选观演人？有票时将提交一次待付款订单，由你本人付款。其他平台只提醒。',parent=root):return
+              f'上海 CP33，12 月 26 日或 27 日普通票，同一天共 {n} 张，合计 {tickets.FEE*n} 元。\n\n确认使用专用浏览器中{tickets.people(n)}预选观演人？有票时将提交一次待付款订单，由你本人付款。其他平台只提醒。',parent=root):return
         busy=True
         msg.set('正在本机模拟' if testing else '正在启动')
         sub.set('使用临时浏览器和模拟页面，不访问售票平台。' if testing else '正在连接专用浏览器，请稍候。')
@@ -234,6 +246,8 @@ def window(args):
             box.current(guide.box.current())
             guide.destroy()
             guide=None
+            amount.current(tickets.load()-1)
+            name_auto()
         main.pack(fill='both')
     def recheck():
         def return_home():
@@ -243,8 +257,9 @@ def window(args):
         if guide:guide.labels['note'].set('已请求复查，请保留专用浏览器。')
     def approve():
         if app.authorization is None or app.authorization.is_set():return
+        n=tickets.load()
         if not messagebox.askyesno('启用小芒单次提交',
-                '请确认已在小芒核对预选人。12 月 26 日或 27 日，108 元普通票，共 1 张。可买时将自动提交一次订单，付款由你完成。现在启用吗？',
+                f'请确认已在小芒核对{tickets.people(n)}预选人。12 月 26 日或 27 日，108 元普通票，同一天共 {n} 张，合计 {tickets.FEE*n} 元。可买时将自动提交一次订单，付款由你完成。现在启用吗？',
                 default='no',parent=root):return
         s=status()
         if (not busy or testing or not app.thread.is_alive() or s.get('pid')!=os.getpid()
@@ -289,8 +304,10 @@ def window(args):
         else:root.destroy()
 
     manage=[put('仅监测',lambda:start('read'),0,0),
-            put('小芒自动提交 1 张',lambda:start('auto'),0,1,True),
+            put('小芒自动提交',lambda:start('auto'),0,1,True),
             put('本机模拟自检',lambda:start('check'),1,0)]
+    def name_auto():manage[1].configure(text=f'小芒自动提交 {tickets.load()} 张')
+    name_auto()
     dashboard=put('打开实时面板',lambda:show('home'),1,1)
     login=put('小芒登录与订单',lambda:show('orders'),2,0)
     xm=put('查看小芒商品',lambda:show('xm'),2,1)
@@ -323,7 +340,7 @@ def window(args):
             s=status()
             if not busy or s.get('pid')==os.getpid():
                 if guide and busy and s.get('setup_pending'):guide.update(s)
-                mode='等待向导确认' if s.get('setup_pending') else '自动提交 1 张' if s.get('submit_enabled') else '仅监测'
+                mode='等待向导确认' if s.get('setup_pending') else f"自动提交 {s.get('ticket_limit',1)} 张" if s.get('submit_enabled') else '仅监测'
                 msg.set(mode+'  ·  '+str(s.get('phase','启动中')))
                 sub.set(str(s.get('automatic',''))+'\n'+str(s.get('orders',''))+'\n更新于 '+str(s.get('time','')))
         elif not busy and not app.note and not app.error:
@@ -332,7 +349,7 @@ def window(args):
         resume=busy and app.authorization is not None and not app.authorization.is_set()
         setup_button.configure(state='normal' if resume or not (busy or active) else 'disabled',
                                text='继续购票设置' if resume else '打开使用向导')
-        box.configure(state='disabled' if active or busy else 'readonly')
+        for b in (box,amount):b.configure(state='disabled' if active or busy else 'readonly')
         for b in (login,xm):b.configure(state='normal' if app.browser and not testing else 'disabled')
         for b in (dashboard,halt):b.configure(state='normal' if active else 'disabled')
         root.after(800,tick)

@@ -18,7 +18,7 @@
   };
   const visible=(s,r=document)=>all(s,r).filter(displayed);
   const solo=(s,r=document)=>{const a=visible(s,r);return a.length===1?a[0]:null};
-  const disabled = e=>!e||!!e.closest('[disabled],[aria-disabled="true"],.disabled,.is-disabled,.sold-out,.no_store,.soldout,.no-stock')||getComputedStyle(e).pointerEvents==='none';
+  const disabled = e=>!e||!!e.closest('[disabled],[aria-disabled="true"],.disabled,.is-disabled,.sold-out,.no_store,.soldout,.no-stock,.out-stock')||getComputedStyle(e).pointerEvents==='none';
   if (visible('iframe[src*="captcha"],[class*="captcha"],.van-dialog,[role=alertdialog]').length) return result('blocked');
   const panel = solo('.ticket-content-box');
   const footer = solo('.m-footer__content-right');
@@ -38,7 +38,7 @@
       if(matches.length>1)return result('panel');
       if(!matches.length)continue;
       const el=matches[0];
-      if(disabled(el)||/disable|sold|no.store|empty|no.stock|stock.out|lack|unavailable/i.test(el.className)||
+      if(disabled(el)||/disable|sold|no.store|empty|no.stock|stock.out|out.stock|lack|unavailable/i.test(el.className)||
          /售罄|无票|售完|售空|缺货|无货|抢光|备货中|不可售/.test(text(el))){sold++;continue}
       if(text(el).toLowerCase()!==label)return result('panel');
       options.push({date,el});
