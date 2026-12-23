@@ -1,8 +1,8 @@
 # CP33 Watch
 
-## [点这里下载 Windows 单文件版（EXE）](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.exe)
+## [点这里下载 Windows 单文件版（EXE）](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.exe)　·　[⭐ 点个 Star 支持项目](#star)
 
-下载后双击 **CP33Watch-Windows-x64.exe**，点 **开始本机自检**。无需注册 GitHub 或安装 Codex。请用 64 位 Windows 电脑，并准备好 Edge 或 Chrome。
+**下载无需登录，也不用先点 Star。** 双击下载好的 **CP33Watch-Windows-x64.exe**，点 **开始本机自检**。请用 64 位 Windows 电脑和 Edge 或 Chrome，无需安装 Codex。
 
 **[第一次用？看四步图解](#第一次使用)**　·　[看中文视频（2 分 14 秒）](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Setup-zh-CN.mp4)　·　[备用 ZIP](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.zip)　·　[全部文件和校验值](https://github.com/29551noname-code/CP33-Watch/releases/latest)　·　[Mac 使用攻略](#mac-guide)
 
@@ -13,6 +13,16 @@
 > **已显示“已预选”**　确认本次活动只选了一位观演人。在同一浏览器窗口点“CP33 · 实时余票监测”，再回到向导点“预选已保存，重新核验”。
 
 [按报错文字查解决办法](#help)　·　[反馈问题](https://github.com/29551noname-code/CP33-Watch/issues/new?template=bug.yml)　·　[查看已有问题](https://github.com/29551noname-code/CP33-Watch/issues)
+
+<a id="star"></a>
+
+## 第一次用 GitHub，怎么点 Star？
+
+❤️ 如果这个工具帮到了你，欢迎点个 Star 支持项目维护。这样也能把项目收藏起来，方便下次找更新。
+
+1. **登录 GitHub。** 如果页面右上角有 **Sign in**，点它登录。已经登录就跳过这一步。
+2. **点星星。** 回到 [CP33 Watch 项目首页](https://github.com/29551noname-code/CP33-Watch)，滚到页面最上方，点右上角的 **☆ Star** 按钮。
+3. **看到 Starred 就成功了。** 如果一开始就显示 **★ Starred**，说明你已经收藏过了，再点一次会取消。
 
 ## 场次与开售时间
 
