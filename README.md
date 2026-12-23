@@ -1,18 +1,30 @@
 # CP33 Watch
 
-**[下载 Windows 单文件版](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.exe)**　·　[备用 ZIP](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.zip)　·　[全部文件和校验值](https://github.com/29551noname-code/CP33-Watch/releases/latest)　·　[遇到报错，点这里](#help)　·　[首次使用](#第一次使用)　·　[Mac 使用攻略](#mac-guide)
+## [点这里下载 Windows 单文件版（EXE）](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.exe)
+
+下载后双击 **CP33Watch-Windows-x64.exe**，点 **开始本机自检**。无需注册 GitHub 或安装 Codex。请用 64 位 Windows 电脑，并准备好 Edge 或 Chrome。
+
+**[第一次用？看四步图解](#第一次使用)**　·　[看中文视频（2 分 14 秒）](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Setup-zh-CN.mp4)　·　[备用 ZIP](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.zip)　·　[全部文件和校验值](https://github.com/29551noname-code/CP33-Watch/releases/latest)　·　[Mac 使用攻略](#mac-guide)
+
+> **[卡在第 3、4 步，或提示“观演人核对暂未通过”？点这里看解决办法](#help)**
+>
+> **旧版用户**　如果窗口标题显示 1.0.3 或更早版本，先停止监测并在小芒查单，再点上方下载链接更新到 1.0.4 或更新版本。保留本机数据和提交记录。
+>
+> **已显示“已预选”**　确认本次活动只选了一位观演人。在同一浏览器窗口点“CP33 · 实时余票监测”，再回到向导点“预选已保存，重新核验”。
+
+[按报错文字查解决办法](#help)　·　[反馈问题](https://github.com/29551noname-code/CP33-Watch/issues/new?template=bug.yml)　·　[查看已有问题](https://github.com/29551noname-code/CP33-Watch/issues)
+
+## 场次与开售时间
 
 上海 CP33，国家会展中心。监测 **2026 年 12 月 26 日和 27 日的 108 元普通票**。小芒可以自动选一天、核对预选人并尝试提交一张待付款订单。都有票时优先 26 日。付款由本人完成。
 
 **[主办方第二波预约公告](https://weibo.com/2/detail/5378951611680550)公布的时间为北京时间 2026 年 12 月 23 日 18:00。** 面板根据本机时间显示倒计时，约每 30 分钟匿名核对这篇公告的时间和六个入口。到点以各平台实时票档为准。
 
-**卡在“观演人核对暂未通过”，或第 3、4 步来回跳？** 先看窗口标题里的版本号。用 1.0.3 或更早版本时，先点“停止监测”，去小芒查单，再下载 1.0.4 或更新版本。保留本机数据，不用卸载浏览器或删除实名资料。[按提示排查](#help)
+### 视频和操作演示
 
-**第一次用 GitHub？** 点上方“下载 Windows 单文件版”，双击下载好的 **CP33Watch-Windows-x64.exe**。下载公开文件无需注册。绿色 Code 菜单里的 Download ZIP 是源代码。
+[下载中文视频](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Setup-zh-CN.mp4)　·　[另存中文字幕](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Setup-zh-CN.srt)
 
-**[看中文视频，跟着安装和设置（2 分 14 秒）](https://github.com/29551noname-code/CP33-Watch/releases/download/v1.0.1/CP33Watch-Setup-zh-CN.mp4)**　·　[另存中文字幕](https://github.com/29551noname-code/CP33-Watch/releases/download/v1.0.1/CP33Watch-Setup-zh-CN.srt)　·　[反馈问题](https://github.com/29551noname-code/CP33-Watch/issues/new?template=bug.yml)
-
-视频带中文合成旁白和字幕，点击后可下载播放。00:07 下载，00:30 自检，00:44 选模式，00:59 登录小芒，01:15 核对观演人，01:38 试听提醒，02:04 反馈问题。画面使用模拟数据，真实库存和订单请以平台为准。
+视频带中文合成旁白和字幕。00:07 下载，00:30 自检，00:44 选模式，00:59 登录小芒，01:15 核对观演人，01:38 试听提醒，02:04 反馈问题。画面使用模拟数据，真实库存和订单请以平台为准。
 
 <details>
 <summary><strong>在这里看无声动图，跟着橙色箭头点</strong></summary>
@@ -21,7 +33,7 @@
 
 </details>
 
-Windows 版下载后双击即可。无需安装 Codex、ChatGPT、Python、Node.js 或浏览器插件，无需 API 密钥。请准备一台联网的 64 位 Windows 电脑和桌面版 Edge 或 Chrome。程序使用独立浏览器窗口，日常浏览器里的登录不会自动带过来。
+程序使用独立浏览器窗口，日常浏览器里的登录不会自动带过来。无需安装 Python、Node.js 或浏览器插件，也无需 API 密钥。
 
 **自检通过只能说明本机跑通了模拟流程。** 小芒能否接单还取决于实时库存、登录状态和页面验证。程序不会自动付款。请遵守平台购票规则。
 
@@ -45,6 +57,8 @@ Windows 版下载后双击即可。无需安装 Codex、ChatGPT、Python、Node.
 </details>
 
 ## 第一次使用
+
+绿色 Code 菜单里的 Download ZIP 是源代码。需要直接运行的程序，请点[下载 Windows 单文件版](https://github.com/29551noname-code/CP33-Watch/releases/latest/download/CP33Watch-Windows-x64.exe)。
 
 <details>
 <summary><strong>展开四步向导截图，按图找到对应按钮</strong></summary>
