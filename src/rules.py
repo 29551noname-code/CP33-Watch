@@ -23,7 +23,7 @@ URL={'b':'https://show.bilibili.com/platform/detail.html?id=1008877',
      'guideRoute':'https://m.ecom.mgtv.com/grab-guide?goods_id=279514&act_id=1096',
      'orders':'https://m.ecom.mgtv.com/order-list'}
 SHORT='https://d.tazai.com/zK-Qc'
-NAMES={'organizer':'主办方公告','b':'B 站会员购','xm':'小芒','cpp':'CPP 购票','feed':'CPP 公告','trip':'携程','qgm':'奇谷米'}
+NAMES={'returns':'回流动态','wechat':'携程微信入口','organizer':'主办方公告','b':'B 站会员购','xm':'小芒','cpp':'CPP 购票','feed':'CPP 公告','trip':'携程','qgm':'奇谷米'}
 NOTICE=re.compile('开票|开售|放票|售票|票务|门票|预售|抢票|预约购票|购票通知|补票|二售|售罄|余票|回流|加售|加票|增售|退票')
 KNOWN={'/w/6034081.do':'CP33门票预约Q&A','/w/6033879.do':'CP33第一波门票预约12月17日19:00开启'}
 
@@ -77,12 +77,16 @@ def positive_stock(k,d,closed=False):
 
 def channel(k,d):
     if k=='feed':
+        if d.get('empty') is True and d.get('list')==[]:
+            return '活动页显示暂无公告 · 回流消息请看主办方动态','',URL[k]
         updates=[(p,t) for p,t in d['list'] if NOTICE.search(t) and KNOWN.get(p)!=t]
         if updates:
             p,t=updates[0]
             return t,'票务公告更新，请核对 '+t,'https://www.allcpp.cn'+p+'?redirect=false'
         return '未见新增票务公告','',URL[k]
-    if k=='cpp' and d['label']=='app':return '仅限 CPP 手机应用购票 · 分日库存未知','',URL[k]
+    if k=='cpp' and d['label']=='app':
+        price='单日普通票 108 元 · ' if d.get('ticketPriceFen')==10800 else ''
+        return price+'仅限 CPP 手机应用购票 · 分日库存未知','',URL[k]
     if k=='trip' and d['label']=='立即前往APP购票':return '网页引导至携程 App · 分日库存未知','',URL[k]
     if (k=='qgm' and d['label']=='立即购买' and d.get('price') in ('¥108.00','￥108.00')
             and d.get('disabled') is False):
@@ -101,5 +105,6 @@ def period(k,hour=None,down=False):
     if k=='b':return 0.89
     if k=='xm':return 1
     if k=='feed':return 30
-    if k=='organizer':return 1800
+    if k=='returns':return 300
+    if k in ('organizer','wechat','release'):return 1800
     return 60

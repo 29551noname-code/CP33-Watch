@@ -61,9 +61,31 @@ footer{color:var(--soft);font-size:12px;margin:15px 2px;flex-wrap:wrap;gap:5px}f
 .release{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 20px;padding:13px 20px;background:#f7fcfa}
 .round,.entry{display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px;font-size:13px}.round strong{font-size:14px;color:#163f38;font-variant-numeric:tabular-nums}.entry span{color:#506c65;font-size:12px}.entry a,.round a{font-weight:650}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
+
+.phones{padding:13px 20px}.phones h2{font-size:14px;white-space:nowrap}
+.mobilebar,.picks,.phoneDetail:not([hidden]){display:flex;align-items:center;gap:9px}
+.mobilebar,.picks{flex-wrap:wrap}.mobilebar{justify-content:space-between;gap:9px 16px}
+.picks{gap:6px}.phones button,#upgrade button{font:inherit;font-size:13px;cursor:pointer;color:#0b6053;border:1px solid #c8dfd7;background:#f5faf8;border-radius:8px;padding:6px 12px;font-weight:600}
+.phones button:hover,#upgrade button:hover{border-color:#137362}
+.phones button[aria-expanded=true]{background:#134940;border-color:#134940;color:white}
+.prompt{font-size:12px;color:#516965;margin-top:8px}
+.phoneDetail{padding-top:12px;margin-top:12px;border-top:1px solid #e4efea}
+.phoneDetail img{image-rendering:pixelated;display:block;flex-shrink:0}
+.phoneDetail h3{margin:0;font-size:15px}.phoneDetail p{margin:6px 0 10px;max-width:42em}
+.phoneDetail a{font-weight:650;font-size:13px;display:inline-block;margin-right:15px;padding:4px 0}
+.phoneDetail .fold{margin-left:auto;align-self:flex-start;white-space:nowrap}
+#upgrade{background:#edf7ff;border:1px solid #bbd6ed;padding:11px 14px;border-radius:10px;margin-bottom:12px}
+#upgrade a{font-weight:650}#upgrade button{margin-left:12px}
+.chan a:not([href]):after{content:''}
+@media(max-width:590px){
+ .phones{padding:12px 14px}.picks{display:grid;width:100%;grid-template-columns:repeat(3,1fr)}
+ .picks button{padding:7px 3px}.phoneDetail:not([hidden]){flex-direction:column;align-items:flex-start}
+ .phoneDetail img{align-self:center}.phoneDetail .fold{align-self:flex-end}
+}
 </style>
 <main>
 <header><div class="bar"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"><path d="M3 6h26v7a3 3 0 0 0 0 6v7H3v-7a3 3 0 0 0 0-6z"/><path d="M20 7v18" stroke-dasharray="3 3"/><path d="M8 16h3l2-4 2 8 2-4h1"/></svg><h1>CP33 · 余票监测</h1></div><div class="clock"><span>北京时间</span><time id="now">--:--:--</time></div></header>
+<div id="upgrade" hidden>有新版本 <strong id="update-version"></strong>　<a href="https://github.com/29551noname-code/CP33-Watch/releases/latest" target="_blank" rel="noreferrer noopener">查看更新和下载 ↗</a>　请先停止旧版并核对订单。<button id="dismiss" type="button">本版不再提醒</button></div>
 <div class="ticket"><div class="info"><div class="eyebrow">上海　 /　 国家会展中心</div><div class="name" id="targetDay">12 月 26 日或 27 日　普通票</div><p id="auto">正在连接监测进程…</p></div><div class="stub"><strong>¥108</strong><span id="limit">任选一天 · 共 1 张</span></div></div>
 <section class="release"><div class="round"><a href="https://weibo.com/2/detail/5378951611680550" target="_blank" rel="noreferrer noopener">第二波预约公告 ↗</a><strong id="opening">12 月 23 日 18:00 · 北京时间</strong></div>
 <div class="entry"><a href="https://u.alipay.cn/_4TV9CJjVCeLnJexBA428XM" target="_blank" rel="noreferrer noopener">支付宝蓝花火 ↗</a><span>手机支付宝搜 CP33 · 需手动查票</span></div></section>
@@ -75,11 +97,39 @@ footer{color:var(--soft);font-size:12px;margin:15px 2px;flex-wrap:wrap;gap:5px}f
 <div><strong>小芒订单</strong><span id="orders">待核验</span></div>
 <div id="nextOrder"></div>
 </section>
+<section class="phones" aria-label="官方手机查票入口">
+<div class="mobilebar"><h2>手机查票</h2><div class="picks"><button type="button" aria-controls="scan-cpp" aria-expanded="false">CPP</button><button type="button" aria-controls="scan-ali" aria-expanded="false">支付宝蓝花火</button><button type="button" aria-controls="scan-b" aria-expanded="false">B 站会员购</button><button type="button" aria-controls="scan-trip" aria-expanded="false">携程</button><button type="button" aria-controls="scan-xm" aria-expanded="false">小芒</button><button type="button" aria-controls="scan-qgm" aria-expanded="false">奇谷米</button></div></div>
+<div class="prompt">选平台查看官方二维码。扫码后请在对应 App 核对余票，手动下单前先停止电脑自动提交并查单。</div>
+<div class="phoneDetail" id="scan-cpp" hidden>
+<img width="164" height="164" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKQAAACkAQMAAAAjexcCAAAABlBMVEUQSkL///+FUU0YAAABLUlEQVR42u1XQY4DMQxC/YD//0t+4AU86qmXleit0TQzyQFZBHCK/TCI325vF8Asdwfks3jh0/jPrnDHD4eenkUHF6NSd4b68KKJO+Zk+riaVTO2iatnTEOZX0vgPYp68BABqllMnPpK/LpECU3w+e7xSxovJ8ceD37RzpuTRo1fy8Ae1q+os8xCtRpUNov65XFry/X4VeII9dysYmv8ymcafomGOK6lBzoXLooDXDq3OC0epoFbuKbWgCZaRKDnY9ErB2/0ht65jd3wKJjOnpbOkA6K+I3b1G9iYX1+xXqv2jlf9PQwcS+c6o5fbrNfBFMnl77R62+m9ixS1G/6Mc8V274/HAcW2xZxZQhHukMYU8WN5ZI7W71Pprclg7Z63zng3IGL+v39v/jS7h+wVwrI8bJ2fQAAAABJRU5ErkJggg==" alt="CPP官方入口二维码">
+<div><h3>CPP · 手机查票</h3><p>打开 CPP 手机应用，在展会活动中搜索 CP33，进入购票页选择日期。</p><a data-official="cpp" href="https://www.allcpp.cn/allcpp/event/event.do?event=7454" target="_blank" rel="noreferrer noopener">打开主办方公布的链接 ↗</a></div>
+<button type="button" class="fold" aria-label="收起CPP二维码">收起</button></div>
+<div class="phoneDetail" id="scan-ali" hidden>
+<img width="164" height="164" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKQAAACkAQMAAAAjexcCAAAABlBMVEUQSkL///+FUU0YAAABL0lEQVR42u2XQW4DMQwDiX5A//+lfqByuGlPuRRgb7EXWVsHrkCRsqN7M1afaC8qabzwPL02X3o3/hI17vgxpGFnsmnhagxIqoZl08SV5xq5jKs1FTxNXKC1CxdT5BcJ/I6iHhiumMLDo74Sv05RjxqyLuG6ZCgBfi3jreEqBbuFCvFTw4UM5AUHPZ0pfjgW4WJ6/N7Exc5ct0VfYAt/YAN6PV8saaKxbeohLQJCyHtqPt5o19io18A13EhiYNiQPf3uc0gM8m36GH2hNoCddVFnkx5xQe/xS56u2dId8F6vT9pwnPHO1f5QM1/MBrEEmueFZYvZ4HqKPk43y6k8Pf3Oi+ILt9W6pV7PbUrbxMUPP7eH6n0nXThzmvxySU3zHVX18NTteNXq9vl/8Y/Rb9ruE/uQ9mFmAAAAAElFTkSuQmCC" alt="支付宝蓝花火官方入口二维码">
+<div><h3>支付宝蓝花火 · 手机查票</h3><p>用支付宝扫一扫，或搜索 CP33。进入蓝花火的“COMICUP囧猫娘”官方小组，再点“购票入口”。</p><a data-official="ali" href="https://u.alipay.cn/_4TV9CJjVCeLnJexBA428XM" target="_blank" rel="noreferrer noopener">打开主办方公布的链接 ↗</a></div>
+<button type="button" class="fold" aria-label="收起支付宝蓝花火二维码">收起</button></div>
+<div class="phoneDetail" id="scan-b" hidden>
+<img width="164" height="164" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKQAAACkAQMAAAAjexcCAAAABlBMVEUQSkL///+FUU0YAAABNUlEQVR42u1XOw5DMQyyegHuf0tukAJOty6V6Pai108yIErAdud8WZzntHc6M9AbMIe74Wu+rV9OhQs9nAAD3rRwDQfS6NkUcYcw4+Xc5MtDrypfPRCgL7apb67ss4p+8IrHJMZ1X0nfAeUFWgbTbfG9r8DLGDUd7DERlg6IIiVcZU3Q62IFuejfrR20E/K1xtepkLpSWXmu+deRoLUY3R1r+q4Z4gOJfGo+YwwsKYxOFHMscXnRh70cu5rDOdbn9PzrEEuD1HURrvH1b2fEsDGm57NcnbluTUNPhwTtZpg1fV138bFZLxc4UTaEZ3r+vYnDhg1o9rctapIBRf+mmMOlzANVdy5ZW7gd9/zgNj+ZSo4rZXc+O1yr9epkRhx3uJOGXMPNwDfu8IkIT9G/z/+LP52+ATr8FiaYSLtTAAAAAElFTkSuQmCC" alt="B 站会员购官方入口二维码">
+<div><h3>B 站会员购 · 手机查票</h3><p>用哔哩哔哩 App 打开会员购，搜索 CP33，检查单日普通票。网站验证请回到专用浏览器原票页完成。</p><a data-official="b" href="https://show.bilibili.com/platform/detail.html?id=1008877" target="_blank" rel="noreferrer noopener">打开主办方公布的链接 ↗</a></div>
+<button type="button" class="fold" aria-label="收起B 站会员购二维码">收起</button></div>
+<div class="phoneDetail" id="scan-trip" hidden>
+<img width="164" height="164" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIQAAACEAQMAAABrihHkAAAABlBMVEUQSkL///+FUU0YAAAAxElEQVR42u1WQQrEQAyS/YD//6U/SKM9baGwrD12SMsQqCSaSDGXI7yZ7wwAbjCX0QfX80tmcbgBv/w0OFsLtzD6UuJI4hM44AM4GxrjdPxYppxSr+i/DPG8/d+XUggR+Rt+IDflQWzqGRggk93x7I4MJ3U8L8VLkabeC39vjneMuvnJxg/rffc0m59uL8wOLRo73a2VR2g6nOxXfINT+6HFP5kq/Sck1TiMAyUqnNGEqdoPI3znG5lmuSxN64fvX8FN5gCXYvZxewyEAQAAAABJRU5ErkJggg==" alt="携程官方入口二维码">
+<div><h3>携程 · 手机查票</h3><p>在携程 App 搜索 CP33，选择 12 月 26 日至 27 日的展会。动漫 PASS 卡是另一个商品。</p><a data-official="trip" href="https://t.ctrip.cn/jMy91EH" target="_blank" rel="noreferrer noopener">打开主办方公布的链接 ↗</a><a class="wx" href="https://you.ctrip.com/sight/shanghai2/159309042.html?poiType=66&amp;scene=online" target="_blank" rel="noreferrer noopener">携程电脑页 · 用微信扫码 ↗</a></div>
+<button type="button" class="fold" aria-label="收起携程二维码">收起</button></div>
+<div class="phoneDetail" id="scan-xm" hidden>
+<img width="164" height="164" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIQAAACEAQMAAABrihHkAAAABlBMVEUQSkL///+FUU0YAAAAzUlEQVR42u1WsQ0DQQxCWcD7b8kGDnDfJEoRhZRvnU4nF8gG7H/sWxB35jUDYGZ1/Fg+8B7fZIQzPsOZPAoclTOkKnJdHQ517R9wNhSVODqmZ0t+opej1CsBdXac8HtfYsfKjyVr+rLmPFfVV+rQzVYvFRLt2fGzNDWyT6c7zbCa0pudfyiqVU3MWPB83HytlaKeIKkopL/Kz9gw3c+XPTQdjsdcbvYCqvq69g9afg4OPKxocUYO0nCw/l6Ibrmo80/04llA7T68/wo+Z55kCQzTlbstRgAAAABJRU5ErkJggg==" alt="小芒官方入口二维码">
+<div><h3>小芒 · 手机查票</h3><p>在小芒打开活动商品，核对场次、预选人和全部订单。电脑正在自动提交时，请勿在手机重复购买。</p><a data-official="xm" href="https://d.tazai.com/zK-Qc" target="_blank" rel="noreferrer noopener">打开主办方公布的链接 ↗</a></div>
+<button type="button" class="fold" aria-label="收起小芒二维码">收起</button></div>
+<div class="phoneDetail" id="scan-qgm" hidden>
+<img width="164" height="164" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKQAAACkAQMAAAAjexcCAAAABlBMVEUQSkL///+FUU0YAAABLElEQVR42u1XQQ7DMAxC+4D//0t+4AHpbr1MordGbaXkgDwC2MPeLOI97Z0CmAH1IbNZfnC3/jkV7ujh0tiTTQvXlY7QCGZTxFXBKnoewIVAy/Xq0TLJ2+Q3evitoh42ZVppdLlWX4mHQVjVTm9PZzKHriuA1nGrXrvNvB49CLqFayZEr9agyC+t2kSDM6LHb0gVExd8jV9bwuGwcZ2pKOnXwMHE2hU1fuM3iyG+wzb5nVRqD9dwE74GFi7R069jDBFENuzpjMdtuT5sz28wtjsGoreazhw7+f1MWLZwESsn0pyXxTw7rjDNRV+kXygfTwT3fJH+los7ebnNeWfcgYLM5vzgEQqnbfT6pmmwgtcNA9PHjTi2yq9vbLvzQ/Rgc8QV3Oa88/6/eOj0C8Y8H0qOp53rAAAAAElFTkSuQmCC" alt="奇谷米官方入口二维码">
+<div><h3>奇谷米 · 手机查票</h3><p>打开奇谷米搜索 CP33，按提示完成购票准备，再查看单日普通票。商品价格和购买按钮都不能证明有票。</p><a data-official="qgm" href="https://web.qigumi.com/share/goodsDetails?goods_id=300083295" target="_blank" rel="noreferrer noopener">打开主办方公布的链接 ↗</a></div>
+<button type="button" class="fold" aria-label="收起奇谷米二维码">收起</button></div>
+</section>
 <section>
 <div class="sheethead"><div class="stream"><h2>渠道状态</h2><span id="live" class="pill warm">连接中</span></div><span id="beat"></span></div>
 <div class="row columns"><span>官方渠道</span><span>最新结果</span><span class="right">上次成功</span><span class="right">下次刷新</span><span class="right">读取次数</span></div>
 <div id="rows"></div>
-<div class="hint">CPP 购票、奇谷米、携程每 3 秒复查已加载的页面，正常时约每分钟联网刷新。读取次数包含只显示入口的页面。库存未知时，请到官方 App 核对。</div>
+<div class="hint">CPP 购票、奇谷米和携程约每分钟联网刷新，间隔内每 3 秒复查已加载的页面。回流动态每 5 分钟核对。公告、日期、价格和扫码入口都不代表有票。</div>
 </section>
 <section class="notes"><div><strong>最近弹窗</strong><span id="lastalert">暂无</span></div>
 <div><strong>静默记录</strong><span id="note">暂无</span></div></section>
@@ -89,8 +139,27 @@ footer{color:var(--soft);font-size:12px;margin:15px 2px;flex-wrap:wrap;gap:5px}f
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
-const names={b:'B 站会员购',xm:'小芒',feed:'CPP 公告',cpp:'CPP 购票',qgm:'奇谷米',trip:'携程',organizer:'主办方公告'};
+const names={b:'B 站会员购',xm:'小芒',cpp:'CPP 购票',qgm:'奇谷米',trip:'携程',wechat:'携程微信入口',returns:'回流动态',feed:'CPP 公告',organizer:'主办方公告'};
 const sources={},file=location.protocol==='file:';
+const picks=[...document.querySelectorAll('.picks button')];
+function scan(which){
+ for(const button of picks){
+  const selected=button===which;
+  button.setAttribute('aria-expanded',String(selected));
+  el(button.getAttribute('aria-controls')).hidden=!selected;
+ }
+}
+for(const button of picks){
+ button.addEventListener('click',()=>scan(button.getAttribute('aria-expanded')==='true'?null:button));
+ el(button.getAttribute('aria-controls')).querySelector('.fold').addEventListener('click',()=>{scan(null);button.focus()});
+}
+let dismissed='';
+try{dismissed=localStorage.getItem('cp33:skip-version')||''}catch{}
+el('dismiss').onclick=()=>{
+ dismissed=data?.update_version||'';
+ try{localStorage.setItem('cp33:skip-version',dismissed)}catch{}
+ el('upgrade').hidden=true;
+};
 const beijing=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
 let data,online=false,seen=0;
 for(const [key,name] of Object.entries(names)){
@@ -116,7 +185,7 @@ function tick(){
  const stale=!data||now-data.epoch>90;
  const ended=data&&data.phase!=='监测中';
  put(el('opening'),showRelease(Date.now(),data?.sources?.organizer?.verified));
- const expired=k=>!data?.checkout&&data?.next?.[k]!=null&&now-(data?.sources?.[k]?.last_ok_epoch??now)>(k==='xm'?90:k==='organizer'?2100:180);
+ const expired=k=>!data?.checkout&&data?.next?.[k]!=null&&now-(data?.sources?.[k]?.last_ok_epoch??now)>(k==='xm'?90:['organizer','wechat'].includes(k)?2100:k==='returns'?420:180);
  const bad=data?Object.entries(data.sources).filter(([k,r])=>r.state==='error'||expired(k)).length:0;
  const active=online&&!stale&&!ended;
  el('live').classList.toggle('warm',!active||bad>0);
@@ -125,6 +194,9 @@ function tick(){
  el('warning').hidden=!warn;put(el('warning'),warn);
  if(!data)return;
  const stage=data.checkout||'';
+ const update=data.update_version||'';
+ el('upgrade').hidden=!active||!!stage||!!data.setup_pending||!/^\d+\.\d+\.\d+$/.test(update)||dismissed===update;
+ if(!el('upgrade').hidden)put(el('update-version'),'v'+update);
  put(el('mode'),!active?'未实时连接':stage==='review-needed'?'暂停提交':stage&&['submitted','uncertain','checking','cashier','pending','paid','closed','rejected'].includes(stage)?'只查单':data.setup_pending?'等待向导确认':data.submit_enabled?'自动提交 1 张':'只监测');
  const status={sku:'正在选票',review:'核对观演人、票数与金额',submitted:'已点击提交，等待回执',uncertain:'提交结果待核实',cashier:'出现收款或下单提示，正在查单',rejected:'页面提示失败，核实订单中',checking:'查单中，尚未确认待付款',pending:'已核实待付款',paid:'已付款',closed:'订单已失效','review-needed':'请本人核对原页'};
  put(el('checkoutStage'),!active?'最后记录，当前未实时更新':stage==='review-needed'?data.automatic:status[stage]||data.automatic);

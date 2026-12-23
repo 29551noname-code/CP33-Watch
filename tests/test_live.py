@@ -149,6 +149,56 @@ class Worker(unittest.TestCase):
         with patch.object(w.bulletin,'read',side_effect=ValueError('unknown')):
             with self.assertRaises(w.BadRead):self.r.pull('organizer')
         w.popup.assert_not_called()
+    def test_portals_cannot_report_inventory_and_do_not_use_browser_tabs(self):
+        fake=dict(date='2026-12-27',tier='普通票',fen=10800,status='有票')
+        public={'returns':dict(ident='5379351592046077',published='12-23 18:13',summary='回流说明'),
+                'wechat':dict(verified=True),'release':dict(version='1.0.6')}
+        for k,result in public.items():
+            with self.subTest(k=k):
+                r=self.r
+                r.other(k,dict(result,stocks=[fake]))
+                self.assertGreaterEqual(r.next[k]-w.time.time(),w.daily(k)-1)
+                if k=='release':
+                    self.assertEqual(r.state['update_version'],'1.0.6')
+                    self.assertNotIn(k,r.state['sources'])
+                else:
+                    v=r.state['sources'][k]
+                    self.assertEqual(v['state'],'limited')
+                    self.assertNotIn('days',v)
+                    self.assertEqual(v['link'],w.trip_portal.URL if k=='wechat' else
+                                     'https://www.sina.cn/news/detail/5379351592046077.html')
+                r.issue(k,'网络不可用')
+                r.background_page=Mock()
+                r.pool=Mock()
+                r.schedule(k)
+                r.background_page.assert_not_called()
+                r.pool.submit.assert_called_once_with(r.pull,k)
+        self.r.od.attempt.assert_not_called()
+        self.c.evaluate.assert_not_called()
+        w.popup.assert_not_called()
+
+    def test_incomplete_or_unverified_public_sources_never_turn_green(self):
+        for k,module in [('returns',w.organizer_feed),('release',w.release_check),('wechat',w.trip_portal)]:
+            with patch.object(module,'read',side_effect=ValueError('untrusted')):
+                with self.assertRaises(w.BadRead):self.r.pull(k)
+        with self.assertRaises(w.BadRead):self.r.other('wechat',dict(verified=False))
+        with self.assertRaises(ValueError):self.r.other('returns',dict(ident='https://example.org'))
+        w.popup.assert_not_called()
+
+    def test_announcement_price_and_schedule_do_not_mean_available(self):
+        r=self.r
+        r.other('feed',dict(list=[],empty=True))
+        self.assertIn('暂无公告',r.state['sources']['feed']['text'])
+        r.other('cpp',dict(label='app',ticketPriceFen=10800,stocks=[]))
+        self.assertIn('108 元',r.state['sources']['cpp']['text'])
+        self.assertEqual(r.state['sources']['cpp']['stock_pages'],0)
+        with self.assertRaisesRegex(w.BadRead,'票档加载失败'):
+            r.other('trip',dict(error='service',scheduleVerified=True,stocks=[
+                dict(date='2026-12-26',tier='普通票',fen=10800,status='有票')]))
+        self.assertNotIn('trip',r.state['sources'])
+        self.r.od.attempt.assert_not_called()
+        w.popup.assert_not_called()
+
     def test_late_second_day_rings_for_new_day_only(self):
         self.other_snapshot('trip',810,(26,'有票'))
         self.other_snapshot('trip',810,(26,'有票'),(27,'有票'))

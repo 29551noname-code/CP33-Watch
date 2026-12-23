@@ -8,6 +8,8 @@
 
 > **[卡在第 3、4 步，或提示“观演人核对暂未通过”？点这里看解决办法](#help)**
 >
+> **v1.0.5 更新**　修复小芒选票中断和 B 站暂停后的恢复问题。打开实时面板，在 **手机查票** 点平台名就能扫码。**v1.0.4 及更早版本需要手动下载这次更新。**
+>
 > **升级前**　先停止旧版监测，在小芒核对“全部”订单。保留本机数据和提交记录。打开程序后可在窗口标题查看版本号。[B 站暂停或小芒停在选票页时，按提示排查](#ticket-help)。
 >
 > **已显示“已预选”**　确认本次活动只选了一位观演人。在同一浏览器窗口点“CP33 · 实时余票监测”，再回到向导点“预选已保存，重新核验”。
@@ -29,6 +31,8 @@
 上海 CP33，国家会展中心。监测 **2026 年 12 月 26 日和 27 日的 108 元普通票**。小芒可以自动选一天、核对预选人并尝试提交一张待付款订单。都有票时优先 26 日。付款由本人完成。
 
 **[主办方第二波预约公告](https://weibo.com/2/detail/5378951611680550)公布的时间为北京时间 2026 年 12 月 23 日 18:00。** 面板根据本机时间显示倒计时，约每 30 分钟匿名核对这篇公告的时间和六个入口。到点以各平台实时票档为准。
+
+**回流看哪里？** [主办方 12 月 23 日 18:13 的说明](https://www.sina.cn/news/detail/5379351592046077.html)提到，CPP 未付款订单约从当天 18:33 起陆续回流，其他平台各自处理。请看面板的 **回流动态** 和原帖发布时间。已经过了这个时间也可能没有余票。
 
 ### 视频和操作演示
 
@@ -177,6 +181,8 @@
 
 ## 支持哪些平台
 
+[主办方公布的六家售票平台](https://weibo.com/2/detail/5379344610365437)都可以在 **手机查票** 中找到。点击平台名称，在手机上扫码或按旁边的步骤进入 App。二维码只包含主办方公布的公开链接。手机打不开链接时，请到对应 App 搜索 CP33。**改用手机购买前，先停止电脑自动提交，再查小芒订单。**
+
 **“读取次数”指成功读到网页或接口的次数。** CPP 购票、奇谷米和携程另列“读到分日票档”的次数，同一页只计一次。能核实一天时就显示那一天，另一天标“未知”。两天都未知时，请在相应的官方 App 核对。
 
 这三个页面正常时约每分钟联网刷新，间隔内每 3 秒在本机复查已加载的内容，捕获稍后才出现的票档。出现系统繁忙、验证或页面错误时会暂停或延后。**显示“立即购买”、有人关注、其他商品热卖都不能说明 CP33 有票。**
@@ -187,11 +193,18 @@
 | [B 站会员购](https://show.bilibili.com/platform/detail.html?id=1008877) | 26、27 日对应普通票档的公开状态 | 看到提醒后到 App 复核 |
 | [CPP 票页](https://cp.allcpp.cn/ticket/detail?event=7454) 与 [官方公告](https://www.allcpp.cn/allcpp/event/event.do?event=7454) | 票页和公告分别检查。公告不会触发有票提醒 | 票页可能要求登录。若提示只支持手机，请到 CPP 手机应用操作 |
 | [奇谷米](https://web.qigumi.com/share/goodsDetails?goods_id=300083295) | 公开分享页及可见的分日票档，排除店内其他商品 | 只有“立即购买”时，进 App 核对余票。参阅[奇谷米购票准备说明](https://www.sina.cn/news/detail/5376819126864501.html) |
-| [携程](https://m.ctrip.com/webapp/trip-events/detail/v2/159309042) | CP33 日程和可见票档，排除推荐、动漫 PASS 卡和页面报错 | 只给 App 入口或系统繁忙时，在 App 中复核 |
+| [携程](https://m.ctrip.com/webapp/trip-events/detail/v2/159309042) | CP33 日程和可见票档，排除推荐、动漫 PASS 卡和页面报错 | 系统繁忙时，点面板中的 **携程微信入口**，在[携程电脑页](https://you.ctrip.com/sight/shanghai2/159309042.html?poiType=66&scene=online)用微信扫小程序码 |
 | [支付宝蓝花火](https://u.alipay.cn/_4TV9CJjVCeLnJexBA428XM) | 提供官方入口，不能读取支付宝内库存 | 手机支付宝搜 CP33，进入 COMICUP 官方小组，按[支付宝说明](https://weibo.com/2/detail/5377516344968045)查票 |
-| [主办方二开公告](https://weibo.com/2/detail/5378951611680550) | 只核对这一篇公告，不追踪账号的全部新帖 | 内容变更或读取失败时点开原文。公告不会触发有票提醒 |
+| [主办方二开公告](https://weibo.com/2/detail/5378951611680550) | 每 30 分钟核对开售时间和六个入口 | 内容变更或读取失败时点开原文 |
+| [主办方回流动态](https://www.sina.cn/media/1843256734) | 每 5 分钟核对公开页中第二波开售后的 CP33 票务动态，按发布时间排序，跳过转发区及评论 | 点击查看公告原文。动态可能延迟，不会触发有票提醒 |
 
 **哪些平台需要登录？** 奇谷米和携程只读公开页面，无需在本程序里登录。小芒自动提交需要本人登录和实名预选，CPP 票页可能要求登录。有人需要在 App 里确认余票时，请直接使用官方 App。不要向任何人发送手机号、验证码、证件或完整日志。
+
+## 怎么知道有新版本
+
+从 v1.0.5 起，监测开始约 20 秒后，程序会匿名查询 GitHub 正式发布页，之后约每 30 分钟检查一次。发现更高版本且 Windows 下载包已就绪时，面板顶部显示 **查看更新和下载**。点 **本版不再提醒** 可以关闭这次提示。选票、查单和待付款期间不显示更新提示。
+
+程序不会自动安装或重启，不会上传订单、登录资料或日志。网络连不上 GitHub 时可稍后[手动查看发布页](https://github.com/29551noname-code/CP33-Watch/releases/latest)。
 
 ## 本机数据
 
@@ -218,6 +231,10 @@ $env:PYTHONPATH = (Resolve-Path .\src).Path
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests
 .\.venv\Scripts\python.exe -B tests\stock_check.py edge
 .\.venv\Scripts\python.exe -B tests\stock_check.py chrome
+.\.venv\Scripts\python.exe -B tests\bili_check.py edge
+.\.venv\Scripts\python.exe -B tests\bili_check.py chrome
+.\.venv\Scripts\python.exe -B tests\panel_check.py edge
+.\.venv\Scripts\python.exe -B tests\panel_check.py chrome
 .\.venv\Scripts\python.exe -B src\main.py --self-test --browser edge
 .\.venv\Scripts\python.exe -B src\main.py
 ~~~

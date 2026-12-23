@@ -11,6 +11,9 @@ from rules import (BASE,ROOT,END,URL,SHORT,NAMES,B,XM,TZ,Signal,Watch,DAYS,B_TAR
 from report import stamp,update
 import ticket_order as order
 import bulletin
+import organizer_feed
+import trip_portal
+import release_check
 import stream
 from background import Browser, open_missing, deadline
 
@@ -49,6 +52,7 @@ if not _probe.endswith(')()'):raise RuntimeError('Unexpected Xiaomang probe')
 ACK_NOTICE=_probe[:-2]+'('+json.dumps(DAYS)+',__CP33_STAMP__)'
 XM_ENTRY_MAX_AGE=45
 SIDE_TICKETS=frozenset({'qgm','trip','cpp'})
+PUBLIC_PAGES=frozenset({'organizer','returns','wechat','release'})
 LOCAL_CHECK_S=3
 XJS="""(()=>{const r="""+_probe[:-2]+'('+json.dumps(DAYS)+""");
 const p=document.querySelectorAll('.ticket-content-box .guide-box .right .btn');
@@ -123,7 +127,8 @@ class Live:
         self.held=False
         self.end_now=False
         self.hold_reason=''
-        self.next={k:0 for k in ['orders','xm','b','feed','qgm','trip','cpp','organizer']}
+        self.next={k:0 for k in ['orders','xm','b','feed','qgm','trip','cpp','organizer','returns','wechat']}
+        self.next['release']=time.time()+20
         self.fail={}
         self.b_unverified=0
         self.b_last=''
@@ -452,6 +457,20 @@ class Live:
             r=snapshot()
 
     def other(self,k,r=None):
+        if k in ('returns','wechat','release'):
+            if r is None:r=self.read_public(k)
+            if k=='release':
+                self.state['update_version']=r['version']
+            elif k=='returns':
+                # Announcements, including mentions of returns, never enter stock logic.
+                link=organizer_feed.link(r['ident'])
+                self.record(k,r['published']+' · '+r['summary'],'limited',link)
+            elif r.get('verified') is True:
+                self.record(k,'电脑页已核对展期和微信扫码入口 · 需在小程序查票','limited',trip_portal.URL)
+            else:raise BadRead('暂时无法核实携程微信入口')
+            self.ok(k)
+            self.next[k]=time.time()+daily(k)
+            return
         if k=='organizer':
             # This fixed public announcement never constitutes evidence of inventory.
             if r is None:r=self.read_bulletin()
@@ -466,6 +485,8 @@ class Live:
             return
         if r is None:r=self.read_other(k)
         if r.get('error')=='service':
+            if k=='trip' and r.get('scheduleVerified') is True:
+                raise BadRead('已核对 CP33 展期，票档加载失败 · 可从携程电脑页扫码核对')
             raise BadRead('页面提示系统繁忙或加载失败 · 库存未知，请在官方 App 核对')
         if r.get('error'):raise BadRead('页面尚未就绪，库存未知')
         rows=r.get('stocks',[r.get('stock')])
@@ -968,9 +989,13 @@ class Live:
             if k=='b' and self.state.get('b_pause'):
                 gate=self.state['b_pause']
                 self.next[k]=max(gate['until'],time.time()+10 if gate['manual'] else self.next[k])
-        if k=='organizer':
+        if k in PUBLIC_PAGES:
             self.next[k]=time.time()+daily(k)
-            self.record(k,'本次未核实公告，点此查看原文','attention',bulletin.URL,increment=False)
+            if k=='release':return
+            msg,url={'organizer':('本次未核实公告，点此查看原文',bulletin.URL),
+                     'returns':('暂未读到最新回流说明，请查看主办方原文',organizer_feed.URL),
+                     'wechat':('微信入口待核对，可打开携程电脑页查看',trip_portal.URL)}[k]
+            self.record(k,msg,'attention',url,increment=False)
             return
         if k=='orders':
             self.x_orders=0
@@ -996,6 +1021,11 @@ class Live:
         try:return bulletin.read()
         except (ValueError,OSError):raise BadRead('未能读取主办方公告') from None
 
+    def read_public(self,k):
+        try:
+            return {'returns':organizer_feed,'wechat':trip_portal,'release':release_check}[k].read()
+        except (ValueError,OSError):raise BadRead('公开页面暂时无法核对') from None
+
     def pull(self,k):
         # Only independent observation pages run concurrently. One in-flight read per source.
         self.check()
@@ -1003,6 +1033,7 @@ class Live:
         if k=='b':r=self.read_b()
         elif k=='xm':r=self.read_xm()
         elif k=='organizer':r=self.read_bulletin()
+        elif k in PUBLIC_PAGES:r=self.read_public(k)
         else:r=self.read_other(k)
         if not isinstance(r,dict):raise BadRead('未读取到有效页面')
         return r
@@ -1030,7 +1061,7 @@ class Live:
             gate=self.state['b_pause']
             if not gate['manual'] and time.time()>=gate['until']:
                 self.background_page('b')
-        elif k!='organizer' and (k=='orders' or k in self.fail):
+        elif k not in PUBLIC_PAGES and (k=='orders' or k in self.fail):
             self.background_page(k)
         if k=='orders':
             self.health()

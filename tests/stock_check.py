@@ -5,7 +5,7 @@ import watch as w
 
 TEST=r"""(async()=>{
 if(location.href!=='about:blank'||!document.hidden)throw Error('requires own hidden blank');
-const read=(location,key)=>(__SOURCE__)(key);
+const read=(location,key,performance=window.performance,document=window.document)=>(__SOURCE__)(key);
 const pages={
  cpp:'https://cp.allcpp.cn/ticket/detail?event=7454',
  trip:'https://m.ctrip.com/webapp/trip-events/detail/v2/159309042',
@@ -112,6 +112,130 @@ for(const [url,title,origin,ok] of [
  if(!!r.list!==ok||r.stocks||r.stock)failed.push(['feed',n]);
  n++;
 }
+// Only a settled, exact zero-result notice is an empty feed. Model the
+// navigation clock locally so these checks never wait for a live page.
+const emptyNotices='<div class="right-box" id="notice-box"><h1 class="title">活动公告<span class="num">(0)</span><a class=""></a></h1>'+
+ '<ul id="notice-list" class="right-box-cont"><p class="none">暂无公告</p></ul><ul id="notice-tab-dian"></ul></div>';
+const hiddenZero=emptyNotices.replace('class="num"','class="num" style="display:none"');
+const notice='<li class="notice-li"><a class="n-title" href="https://www.allcpp.cn/w/1234.do">购票通知</a></li>';
+const feedRead=(html,{url=feed,title='COMICUP 33',ms=4000,http=200,state='complete'}={})=>{
+ document.body.innerHTML='<h2>'+title+'</h2>'+html;
+ const timing={timeOrigin:1234,now:()=>ms,getEntriesByType:()=>[{responseStatus:http}]};
+ const doc={readyState:state,body:document.body,hidden:document.hidden,
+  querySelector:s=>document.querySelector(s),querySelectorAll:s=>document.querySelectorAll(s)};
+ return read(new URL(url),'feed',timing,doc);
+};
+for(const [name,html,opts,ok] of [
+ ['settled',emptyNotices,{},true],['at threshold',emptyNotices,{ms:3000},true],
+ ['zero badge hidden',hiddenZero,{},true],
+ ['hidden nonzero badge',hiddenZero.replace('(0)','(1)')],
+ ['hidden badge and hidden empty state',hiddenZero.replace('<p ','<p style="display:none" ')],
+ ['hidden badge and invisible title',hiddenZero.replace('<h1 ','<h1 style="opacity:0" ')],
+ ['extra hidden badge',hiddenZero.replace('</span>','</span><span class="num" hidden>(0)</span>')],
+ ['badge missing',hiddenZero.replace('<span class="num" style="display:none">(0)</span>','')],
+ ['transparent badge',hiddenZero.replace('display:none','opacity:0')],
+ ['too early',emptyNotices,{ms:2999}],['unloaded',emptyNotices,{state:'interactive'}],
+ ['failed request',emptyNotices,{http:500}],['no response status',emptyNotices,{http:0}],
+ ['wrong event',emptyNotices,{url:feed.replace('7454','7455')}],
+ ['wrong title',emptyNotices,{title:'COMICUP 331'}],['wrong path',emptyNotices,{url:feed.replace('event.do','other.do')}],
+ ['wrong host',emptyNotices,{url:feed.replace('www.','other.')}],
+ ['skeleton',emptyNotices.replace('<p class="none">暂无公告</p>','')],
+ ['unknown count',emptyNotices.replace('(0)','')],['nonzero',emptyNotices.replace('(0)','(1)')],
+ ['busy',emptyNotices.replace('id="notice-box"','id="notice-box" aria-busy="true"')],
+ ['hidden',emptyNotices.replace('<p ','<p style="visibility:hidden" ')],
+ ['unrelated','<section class="recommend">'+emptyNotices+'</section>'],
+ ['unrecognized',emptyNotices.replace('暂无公告','暂无信息')],['duplicate',emptyNotices+emptyNotices],
+ ['malformed notice',emptyNotices.replace('</p>','</p>'+notice.replace('1234.do','other.do'))],
+ ['challenge',emptyNotices+'请完成验证']
+]){
+ const r=feedRead(html,opts);
+ check('feed',name,r,!r.stocks&&!r.stock&&(ok?(!r.error&&r.empty===true&&r.list?.length===0):(!r.empty&&!r.list)));
+}
+const justArrived=feedRead(emptyNotices.replace('</p>','</p>'+notice),{ms:300});
+check('feed','notice wins',justArrived,!justArrived.empty&&justArrived.list?.[0][0]==='/w/1234.do');
+
+// A descriptive price provides no availability. Only scoped ticket rows do.
+const admission='<p>③单日普通票=108元</p>';
+const bundle='<p>④单日普通票-周边套装票A=156元 含价值108元的普通票一张</p>';
+const policy='<p>每个ID限购4张，同一天同个身份证信息限购1张。购票特典：任选不重复的2张同人无料</p>';
+const detail=(text)=>'<section><h3 class="event-desc-title">门票详情</h3>'+text+'</section>';
+const cppRead=(html,{url=pages.cpp,title='COMICUP 33 2026-12-26',app=true}={})=>{
+ document.body.innerHTML='<h2>'+title+'</h2>'+html+(app?'<p>不支持网页购票，请前往CPP手机应用</p>':'');
+ return read(new URL(url),'cpp');
+};
+for(const [name,html,opts,ok] of [
+ ['single with bundles',detail(admission+policy+bundle),{},true],
+ ['line breaks',detail('③ 单日普通票 = 108 元<br>限购4张'),{app:false},true],
+ ['bundle alone',detail(bundle)],['wrong price',detail(admission.replace('108','118')+bundle)],
+ ['duplicate',detail(admission+admission)],['conflict',detail(admission+admission.replace('108','118'))],
+ ['ambiguous heading',detail(admission)+detail(bundle)],['different heading',detail(admission).replace('门票详情','周边详情')],
+ ['outside scope',admission+detail(policy+bundle)],['recommendation','<section class="recommend">'+detail(admission)+'</section>'],
+ ['hidden price',detail('<div hidden>'+admission+'</div>'+bundle)],['extra text',detail('③单日普通票=108元起')],
+ ['transparent fee',detail('<div style="opacity:0">'+admission+'</div>'+bundle)],
+ ['aria hidden fee',detail('<section aria-hidden="true">'+admission+'</section>')],
+ ['nested recommendation',detail(policy+'<section class="RecommendList">'+admission+'</section>')],
+ ['fee comes after another heading',detail(policy+'<h3>关联商品</h3>'+admission)],
+ ['inline formatting',detail('<p>③单日普通票＝<b>108</b>元</p>'),{},true],
+ ['ignore unrelated fee',detail(admission+'<div class="recommend">'+admission.replace('108','118')+'</div>'),{},true],
+ ['other event',detail(admission),{url:pages.cpp.replace('7454','7455')}],
+ ['repeated event',detail(admission),{url:pages.cpp+'&event=7454'}],
+ ['other project',detail(admission),{title:'COMICUP 330 2026-12-27'}],
+ ['wrong date',detail(admission),{title:'COMICUP 33 2025-12-26'}]
+]){
+ const r=cppRead(html,opts);
+ check('cpp',name,r,!r.stock&&!r.stocks?.length&&(ok?r.ticketPriceFen===10800&&r.label===(opts.app===false?'changed':'app'):!('ticketPriceFen' in r)));
+}
+const withStock=cppRead(detail(admission+bundle)+row('27'));
+check('cpp','actual row retained',withStock,withStock.ticketPriceFen===10800&&withStock.stocks?.length===1&&withStock.stocks[0].date==='2026-12-27');
+
+// Keep the CP33 schedule separate from the PASS card, even when the latter is sold out.
+const soldPass=pass.replace('热卖中','已售罄');
+const busyMessage='<div class="empty-template_description_x">系统繁忙，请稍后再试</div>';
+const tripTitle='2026上海动漫文化博览会 CP33';
+for(const [name,slots,ok,url=pages.trip,title=tripTitle] of [
+ ['verified even if service fails',soldPass+schedule,true],
+ ['PASS only',soldPass],['CP33 duplicated',schedule+schedule],
+ ['wrong dates',schedule.replace('12.27','12.28')],['invalid day',schedule.replace('12.27','12.270')],
+ ['unrelated',recommendation('trip',schedule)],['hidden',schedule.replace('<div','<div hidden')],
+ ['mixed card',schedule.replace('</div>',' 动漫PASS卡 已售罄</div>')],
+ ['different event',schedule,false,pages.trip+'1'],['wrong title',schedule,false,pages.trip,tripTitle+'0']
+]){
+ document.title=title;
+ document.body.innerHTML=slots+appButton+row('26')+busyMessage;
+ const r=read(new URL(url),'trip');
+ check('trip',name,r,r.error==='service'&&!r.stock&&!('stocks' in r)&&
+  (ok?r.scheduleVerified===true:!('scheduleVerified' in r)));
+}
+document.title=tripTitle;
+document.body.innerHTML=soldPass.replace('</div>',row('26','已售罄')+'</div>')+schedule+appButton;
+const noPass=read(new URL(pages.trip),'trip');
+check('trip','PASS status never leaks',noPass,!noPass.error&&noPass.stocks?.length===0);
+for(const [name,html,expected] of [
+ ['PASS sibling section','<section><h2>上海·大世界动漫PASS卡</h2>'+row()+'</section>',0],
+ ['sibling performance','<section>'+pass+'<div class="ticket-list">'+row()+'</div></section>',0],
+ ['other event id','<div data-poi-id="8765">'+row()+'</div>',0],
+ ['other event title','<div><div class="eventTitle">上海冬季音乐会</div>'+row()+'</div>',0],
+ ['other show heading','<section><h3>其他演出</h3>'+row()+'</section>',0],
+ ['mixed events',row()+'<article aria-label="其他活动">'+row('27')+'</article>',1],
+ ['legitimate title','<section><div class="eventTitle">上海 CP33</div>'+row()+'</section>',1],
+ ['plain list','<section><h3>票档</h3><div class="ticket-list">'+row()+'</div></section>',1],
+ ['hidden PASS sibling','<section><h2 hidden>动漫PASS卡</h2>'+row()+'</section>',1]
+]){
+ document.body.innerHTML=schedule+html+appButton;
+ const r=read(new URL(pages.trip),'trip');
+ check('trip',name,r,!r.error&&r.stocks?.length===expected&&(!expected||r.stocks[0].date==='2026-12-26'));
+}
+for(const [name,markup,blocked] of [
+ ['long description then challenge','<p>请完成验证</p>',true],
+ ['challenge split across spans','<p>请完成<span>安全验证</span></p>',true],
+ ['verification iframe','<iframe style="width:50px;height:20px" class="geetest_box"></iframe>',true],
+ ['transparent notice','<p style="opacity:0">请完成验证</p>',false],
+ ['unrelated comment','<div class="comment-list">请完成验证</div>',false]
+]){
+ document.body.innerHTML=entry('trip',row())+'<p>'+'活动说明'.repeat(100)+'</p>'+markup;
+ const r=read(new URL(pages.trip),'trip');
+ check('trip',name,r,blocked?r.error==='challenge'&&!r.stocks:!r.error&&r.stocks?.length===1);
+}
 return {n,failed};
 })()"""
 def run(kind='auto'):
@@ -120,10 +244,14 @@ def run(kind='auto'):
         try:
             assert w.verify(c.health())
             t=c._create('about:blank',True)
-            assert t and (c.info(t) or {}).get('url')=='about:blank' and c.evaluate(t,'document.hidden')
+            assert t
+            for _ in range(25):
+                if (c.info(t) or {}).get('url')=='about:blank' and c.evaluate(t,'document.hidden && !document.hasFocus()'):break
+                time.sleep(.1)
+            else:raise AssertionError('Offline test tab did not become hidden')
             r=c.evaluate(t,TEST.replace('__SOURCE__',w.SOURCES),timeout=6)
             print(json.dumps(r,ensure_ascii=False))
-            assert r and r['n']==96 and r['failed']==[]
+            assert r and r['n']==172 and r['failed']==[]
             if (c.info(t) or {}).get('url')=='about:blank' and c.evaluate(t,'document.hidden && !document.hasFocus()'):
                 c.close_tab(t)
                 time.sleep(.6)
