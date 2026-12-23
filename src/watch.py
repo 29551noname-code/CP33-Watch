@@ -5,11 +5,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from rules import (BASE,ROOT,END,URL,SHORT,NAMES,B,XM,TZ,Signal,Watch,DAYS,B_TARGETS,XM_TARGETS,
                    b_status,xiaomang,eligible,channel,period,allowed,positive_stock)
 from report import stamp,update
 import ticket_order as order
 import bulletin
+import organizer_feed
+import trip_portal
+import release_check
 import stream
 from background import Browser, open_missing, deadline
 
@@ -18,11 +22,37 @@ OLD=BASE/'interrupt'
 POPUP_TAGS=frozenset({'b-check_label','xm-candidate','pending','stock-cpp','stock-trip','stock-qgm'})
 SOURCES=(ROOT/'sources.js').read_text(encoding='utf8')
 BJS=(ROOT/'bili.js').read_text(encoding='utf8')
+B_LOCAL=BJS.replace('const inspectOnly=false;', 'const inspectOnly=true;',1)
+if B_LOCAL==BJS:raise RuntimeError('Missing read-only Bilibili page check')
+
+def retry_after(value,now):
+    if not isinstance(value,str):return 0
+    raw=value.strip()
+    if raw.isascii() and raw.isdigit():
+        return min(int(raw),86400*365) if len(raw)<12 else 86400*365
+    try:
+        dt=parsedate_to_datetime(raw)
+        return max(0,dt.timestamp()-now) if dt.tzinfo else 0
+    except (TypeError,ValueError,OverflowError,OSError):return 0
+
+def prior_b_pause(previous):
+    # Preserve the cooldown on restart. Older releases did not distinguish HTTP
+    # throttling from a challenge, so require a new, user-verified page for those.
+    entry=(previous.get('sources') or {}).get('b') or {}
+    gate=previous.get('b_pause')
+    if (isinstance(gate,dict) and type(gate.get('manual')) is bool and
+            type(gate.get('stamp')) is int and type(gate.get('until')) in (int,float)
+            and 0<=gate['until']<10**12 and gate['stamp']>=0):
+        return {k:gate[k] for k in ('manual','stamp','until')}
+    if entry.get('text')=='平台限制访问或要求验证，已停止该来源的自动请求':
+        return dict(manual=True,stamp=int(previous.get('epoch',time.time())*1000),until=0)
+    return None
 _probe=(ROOT/'return_state.js').read_text(encoding='utf8').strip()
 if not _probe.endswith(')()'):raise RuntimeError('Unexpected Xiaomang probe')
 ACK_NOTICE=_probe[:-2]+'('+json.dumps(DAYS)+',__CP33_STAMP__)'
 XM_ENTRY_MAX_AGE=45
 SIDE_TICKETS=frozenset({'qgm','trip','cpp'})
+PUBLIC_PAGES=frozenset({'organizer','returns','wechat','release'})
 LOCAL_CHECK_S=3
 XJS="""(()=>{const r="""+_probe[:-2]+'('+json.dumps(DAYS)+""");
 const p=document.querySelectorAll('.ticket-content-box .guide-box .right .btn');
@@ -97,10 +127,13 @@ class Live:
         self.held=False
         self.end_now=False
         self.hold_reason=''
-        self.next={k:0 for k in ['orders','xm','b','feed','qgm','trip','cpp','organizer']}
+        self.next={k:0 for k in ['orders','xm','b','feed','qgm','trip','cpp','organizer','returns','wechat']}
+        self.next['release']=time.time()+20
         self.fail={}
         self.b_unverified=0
         self.b_last=''
+        self.b_strikes=0
+        self.b_resume_slow=0
         self.stock_seen=set()
         self.page_stamp={}
         self.page_due={}
@@ -117,6 +150,7 @@ class Live:
         self.x_orders=0
         self.x_entry=0
         self.x_auto='等候核验'
+        self.x_stock_wait=0
         self.x_recent=0
         self.x_disabled=''
         self.extra={}
@@ -164,6 +198,7 @@ class Live:
             if self.next[k]!=float('inf') and k not in self.fail:
                 self.state['next'][k]=round(due,3)
         if self.state['next']['b'] is not None:self.state['next']['b']=round(self.next['b'],3)
+        if (self.state.get('b_pause') or {}).get('manual'):self.state['next']['b']=None
         update(self.state)
     def alert(self,tag,msg,period_s=900):
         prev=self.alerted.get(tag)
@@ -275,17 +310,65 @@ class Live:
     def ok(self,k):
         self.fail.pop(k,None)
         self.alerted.pop('fail-'+k,None)
+    def restore_b(self,prior):
+        gate=prior_b_pause(prior)
+        if gate is None:return
+        self.state['b_pause']=gate
+        self.b_strikes=1
+        self.next['b']=max(time.time(),gate['until'])
+        self.record('b',self.b_message(gate),'error',increment=False)
+
+    @staticmethod
+    def b_message(gate):
+        if gate['manual']:
+            return '需本人核对。请在专用浏览器原 B 站票页完成验证，手动刷新一次，再切回实时面板。'
+        return 'B 站暂时限频，等待至 '+stamp(gate['until'])+' 再复查，库存未知。'
+
     def read_b(self):
-        self.ensure('b')
+        gate=self.state.get('b_pause')
+        if gate and time.time()<gate['until']:return {'local':True,'ready':False}
+        try:self.ensure('b')
+        except BadRead:
+            if gate and gate['manual']:
+                raise Pause('未找到原 B 站票页。请在监测程序主窗口点“查看 B 站票页与验证”，核对后切回面板。') from None
+            raise
+        if gate and gate['manual']:
+            return self.read('b',B_LOCAL,timeout=4)
         return self.read('b',BJS,timeout=12)
+
     def bstep(self,d=None):
         if d is None:d=self.read_b()
         if not isinstance(d,dict):raise BadRead('无法读取票档')
+        now=time.time()
+        gate=self.state.get('b_pause')
+        if gate and (gate['manual'] or now<gate['until']):
+            # Do not navigate or send a request while waiting for the user.
+            if (now>=gate['until'] and d.get('local') is True and d.get('ready') is True
+                    and type(d.get('stamp')) is int and d['stamp']>gate['stamp']):
+                self.state.pop('b_pause',None)
+                self.b_resume_slow=now+600
+                self.next['b']=now
+                self.record('b','已检测到新的票页，等待核对两天余票。','attention',increment=False)
+                self.ok('b')
+            else:
+                self.next['b']=max(gate['until'],now+10)
+            return
+        if d.get('local'):raise BadRead('等待核对 B 站票页')
         if d.get('error')=='busy':raise Pause('购票页正在前台使用，切回后台后恢复')
-        if d.get('http') in (401,403,412,429) or d.get('error')=='challenge' or d.get('code') in (-352,-412,-509):
-            self.next['b']=float('inf')
-            raise Pause('平台限制访问或要求验证，已停止该来源的自动请求')
+        manual=d.get('http') in (401,403,412) or d.get('error')=='challenge' or d.get('code') in (-352,-412)
+        wait=retry_after(d.get('retry'),now)
+        if manual or d.get('http')==429 or d.get('code')==-509 or (wait and (d.get('http') or d.get('error'))):
+            self.b_strikes+=1
+            delay=max(wait,0 if manual else min(1800,120*2**min(self.b_strikes-1,4)))
+            stamp_ms=d.get('stamp')
+            if type(stamp_ms) is not int or stamp_ms<=0:stamp_ms=int(now*1000)
+            gate={'manual':manual,'stamp':stamp_ms,'until':now+delay}
+            self.state['b_pause']=gate
+            self.next['b']=max(now+10,gate['until'])
+            raise Pause(self.b_message(gate))
         if d.get('http') or d.get('error'):raise BadRead('未取到公开项目状态')
+        if self.state.pop('b_pause',None):self.b_resume_slow=now+600
+        if now>=self.b_resume_slow:self.b_strikes=0
         # One project response carries two distinct screens. Never let an
         # absent or stale first day obscure a valid second day.
         rev=time.time_ns()//1000000
@@ -302,7 +385,7 @@ class Live:
             self.b_unverified+=1
             previous=' · 上次核实为 '+self.b_last if self.b_last else ''
             self.record('b','两天票档待复核'+previous,'attention',increment=False)
-            self.next['b']=time.time()+max(3 if self.b_unverified<3 else 30,fresh)
+            self.next['b']=time.time()+max(3 if self.b_unverified<3 else 30,fresh,10 if now<self.b_resume_slow else 0)
             self.ok('b')
             return
         self.b_unverified=0
@@ -313,7 +396,7 @@ class Live:
         changes=[f'{day} 日 '+changed for day,(_,_,changed) in results.items() if changed]
         partial=any(row[0]==Signal.UNKNOWN for row in results.values())
         state='positive' if reported else ('attention' if partial or changes else 'ok')
-        target_s=daily('b')
+        target_s=max(10 if time.time()<self.b_resume_slow else 0,daily('b'))
         self.record('b',line+' · 普通票 108 元',state,increment=not partial or bool(reported))
         self.state['sources']['b'].update(target_s=target_s,days=labels)
         self.ok('b')
@@ -374,6 +457,20 @@ class Live:
             r=snapshot()
 
     def other(self,k,r=None):
+        if k in ('returns','wechat','release'):
+            if r is None:r=self.read_public(k)
+            if k=='release':
+                self.state['update_version']=r['version']
+            elif k=='returns':
+                # Announcements, including mentions of returns, never enter stock logic.
+                link=organizer_feed.link(r['ident'])
+                self.record(k,r['published']+' · '+r['summary'],'limited',link)
+            elif r.get('verified') is True:
+                self.record(k,'电脑页已核对展期和微信扫码入口 · 需在小程序查票','limited',trip_portal.URL)
+            else:raise BadRead('暂时无法核实携程微信入口')
+            self.ok(k)
+            self.next[k]=time.time()+daily(k)
+            return
         if k=='organizer':
             # This fixed public announcement never constitutes evidence of inventory.
             if r is None:r=self.read_bulletin()
@@ -388,6 +485,8 @@ class Live:
             return
         if r is None:r=self.read_other(k)
         if r.get('error')=='service':
+            if k=='trip' and r.get('scheduleVerified') is True:
+                raise BadRead('已核对 CP33 展期，票档加载失败 · 可从携程电脑页扫码核对')
             raise BadRead('页面提示系统繁忙或加载失败 · 库存未知，请在官方 App 核对')
         if r.get('error'):raise BadRead('页面尚未就绪，库存未知')
         rows=r.get('stocks',[r.get('stock')])
@@ -644,15 +743,20 @@ class Live:
         if order.LOCK.exists() or outcome=='pending':
             self.follow_order(outcome)
             return
-        if outcome in ('noDay','gone','obstructed'):
+        if outcome in ('noDay','gone','obstructed','stockRejected'):
+            if outcome=='stockRejected':
+                self.x_stock_wait=min(300,max(30,2*self.x_stock_wait))
+                self.x_ready=0
             text={'noDay':'两天均未找到可选票档','gone':'购买入口已变化，等待新页面',
+                  'stockRejected':f'商品库存不足，{self.x_stock_wait} 秒后重新监测',
                   'obstructed':'购买按钮被遮挡，库存未知'}[outcome]
             self.state.update(checkout='',automatic=text+'，未提交')
             self.record('xm',text,'ok' if outcome=='noDay' else 'attention',increment=False)
             self.held=False
             self.hold_reason=''
             self.extra.pop('checkout',None)
-            self.x_entry=time.time()+max(3 if outcome=='noDay' else 10,daily('xm'))
+            wait={'noDay':3,'stockRejected':self.x_stock_wait}.get(outcome,10)
+            self.x_entry=time.time()+max(wait,daily('xm'))
             self.x_refresh=self.x_entry
             self.next['xm']=self.x_entry
             self.extra['reopen']=self.extra.pop('opened_stamp')
@@ -744,11 +848,14 @@ class Live:
             self.extra.pop('reopen',None)
             old=None
         if order.LOCK.exists() or self.tracking or self.extra.get('checkout'):return d
+        if d.get('kind')=='stockNotice':return d
         if old is not None and d['state']=='panel' and d.get('day')=='unavailable':
+            if d.get('kind')=='stockRejected' and time.time()<self.x_entry:return d
             if self.read('xm',IDLE.replace(',.van-popup--bottom','')) is not True:
                 raise Pause('当前选票页正在使用')
             r=self.xread()
-            if r['stamp']!=old or r['state']!='panel' or r.get('day')!='unavailable':return r
+            if (r['stamp']!=old or r['state']!='panel' or r.get('day')!='unavailable' or
+                    r.get('kind')!=d.get('kind') or order.LOCK.exists()):return r
             d=self.xmload({**r,'idle':True})
             self.extra.pop('reopen',None)
             return d
@@ -797,6 +904,27 @@ class Live:
             return
         if d is None:d=self.read_xm()
         self.x_review_blocked=False
+        if d['state']=='panel' and d.get('kind')=='stockNotice':
+            self.x_review_blocked=True
+            self.next['xm']=time.time()+15
+            self.record('xm','原选票页提示商品库存不足，其他场次库存未知','attention',increment=False)
+            self.state['automatic']='已保留选票页，请本人核对。程序未提交订单。'
+            # Never attach the checkout flow to a replacement picker. Only a
+            # read-only session can use one separate background observer.
+            if (not self.submit and not self.held and not self.tracking and not order.LOCK.exists()
+                    and d.get('hidden') is True and not self.extra.get('separate_observer')):
+                self.check()
+                self.health()
+                self.ensure('xm')
+                self.extra['separate_observer']=True
+                observer=self.c.new_tab(URL['xm'],background=True)
+                if observer and observer!=self.target:
+                    self.tabs['xm']=self.target=observer
+                    self.x_old=None
+                    self.next['xm']=time.time()+1
+                    self.state['automatic']='已保留原选票页，在另一个后台标签页只读监测'
+                    log(self.state['automatic'])
+            return
         if d['state']=='notice':
             self.notice(d)
             return
@@ -858,9 +986,16 @@ class Live:
                     and self.reopened.get('orders',0)>time.time()+15):
                 delay=5
             self.next[k]=time.time()+delay
-        if k=='organizer':
+            if k=='b' and self.state.get('b_pause'):
+                gate=self.state['b_pause']
+                self.next[k]=max(gate['until'],time.time()+10 if gate['manual'] else self.next[k])
+        if k in PUBLIC_PAGES:
             self.next[k]=time.time()+daily(k)
-            self.record(k,'本次未核实公告，点此查看原文','attention',bulletin.URL,increment=False)
+            if k=='release':return
+            msg,url={'organizer':('本次未核实公告，点此查看原文',bulletin.URL),
+                     'returns':('暂未读到最新回流说明，请查看主办方原文',organizer_feed.URL),
+                     'wechat':('微信入口待核对，可打开携程电脑页查看',trip_portal.URL)}[k]
+            self.record(k,msg,'attention',url,increment=False)
             return
         if k=='orders':
             self.x_orders=0
@@ -886,6 +1021,11 @@ class Live:
         try:return bulletin.read()
         except (ValueError,OSError):raise BadRead('未能读取主办方公告') from None
 
+    def read_public(self,k):
+        try:
+            return {'returns':organizer_feed,'wechat':trip_portal,'release':release_check}[k].read()
+        except (ValueError,OSError):raise BadRead('公开页面暂时无法核对') from None
+
     def pull(self,k):
         # Only independent observation pages run concurrently. One in-flight read per source.
         self.check()
@@ -893,6 +1033,7 @@ class Live:
         if k=='b':r=self.read_b()
         elif k=='xm':r=self.read_xm()
         elif k=='organizer':r=self.read_bulletin()
+        elif k in PUBLIC_PAGES:r=self.read_public(k)
         else:r=self.read_other(k)
         if not isinstance(r,dict):raise BadRead('未读取到有效页面')
         return r
@@ -916,7 +1057,11 @@ class Live:
         if k=='xm' and self.held and self.extra.get('checkout'):
             self.next[k]=float('inf')
             return True
-        if k!='organizer' and (k=='orders' or k in self.fail):
+        if k=='b' and self.state.get('b_pause'):
+            gate=self.state['b_pause']
+            if not gate['manual'] and time.time()>=gate['until']:
+                self.background_page('b')
+        elif k not in PUBLIC_PAGES and (k=='orders' or k in self.fail):
             self.background_page(k)
         if k=='orders':
             self.health()
@@ -959,6 +1104,7 @@ class Live:
             # Open the guide from prepare() only after the order-list login succeeds.
             for k in ('orders','xm','b','feed','qgm','trip','cpp'):
                 if not self.submit and k=='orders':continue
+                if k=='b' and self.state.get('b_pause'):continue
                 if self.tracking:break
                 self.check()
                 try:self.background_page(k)
@@ -1032,6 +1178,7 @@ class Live:
         except Exception:return
         closed=set()
         for k,t in self.tabs.items():
+            if k=='b' and self.state.get('b_pause'):continue
             try:
                 self.ensure(k)
                 if self.c.evaluate(t,IDLE,timeout=3) is not True:continue

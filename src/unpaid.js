@@ -132,12 +132,44 @@
     window.__cp33Opened=true;e.click();return 'opened';
   }
   const checkout=!detail&&/(?:order|checkout|trade|settle|buy|ticket)/i.test(path)&&/确认订单|订单确认/.test(document.title+' '+body.slice(0,100));
+  if(detail&&(action==='sku'||action==='review')){
+    const toast=single('.van-toast,[role=status]');
+    if(toast&&/库存不足|已抢光|已售罄|无票/.test(txt(toast))){
+      // A hidden Vant toast can stay in its fade-out state indefinitely.
+      // Only a plain stock rejection on our own picker may resume observation.
+      const picker=single('.van-popup--bottom.common-pop');
+      if(window.__cp33Opened===true&&!navigator.userActivation.hasBeenActive&&!document.hasFocus()&&
+         toast.matches('.van-toast.van-toast--text')&&/^(商品)?库存不足$/.test(txt(toast))&&
+         strip(toast.textContent)===txt(toast)&&!toast.querySelector(controls+',input,a,form,iframe')&&
+         picker&&txt(picker).includes(title)&&exactFee(single('.buy-price',picker))&&
+         !list('.em-modal,.van-popup--center,[role=dialog]').some(e=>e!==toast&&e!==picker)){
+        window.__cp33StockRejected=true;
+        return 'stockRejected';
+      }
+      return 'soldOut';
+    }
+  }
   if(action==='sku'){
     if(checkout)return 'checkout';
     if(!detail)return 'loading';
     const box=single('.van-popup--bottom.common-pop');
     if(!box||!list('.sku-item',box).length)return 'loading';
+    if(list('.van-toast,[role=status]').some(e=>/库存不足|已抢光|已售罄|无票/.test(txt(e))))return 'soldOut';
     if(!txt(box).includes(title)||!exactFee(single('.buy-price',box)))return 'price';
+    // This fixed warning describes the platform's quantity limit. Never exempt a control.
+    const policy='友情提示：若商品订购数量和频次超出合理范围，经小芒平台系统判定，订单将会被取消。';
+    const warning=single('.warn-tips > p.warn > span.txt',box);
+    let actions=txt(box);
+    if(warning&&warning.childElementCount===0&&txt(warning)===policy&&strip(warning.textContent)===policy&&
+       !warning.closest(controls+',a,label,form,[role=button],[role=link],[onclick],[contenteditable]')){
+      // The picker is a focusable dialog. Its tabindex does not make the text a button.
+      let inert=!box.hasAttribute('role')||box.getAttribute('role')==='dialog';
+      for(let n=warning;n&&n!==box;n=n.parentElement){
+        if(n.matches('[role],[tabindex]')||n.onclick||getComputedStyle(n).cursor==='pointer'){inert=false;break;}
+      }
+      if(inert)actions=actions.replace(policy,'');
+    }
+    if(/预约|取消|需加购|确认支付|开通会员|自动扣款/.test(actions))return 'ambiguous';
     const rows=list('.sku-item',box),options=[];
     if(rows.length>2)return 'ambiguous';
     for(const date of days){
@@ -154,6 +186,8 @@
     if(!options.length)return 'noDay';
     const {el:day,date}=options.find(o=>o.date===window.__cp33Day)||options[0];
     if(bound!==null&&date!==bound)return 'mismatch';
+    // A sliding picker can have a layout box before it can be hit. Read only until settled.
+    if(box.getAnimations().some(a=>a.playState==='running'&&['transform','translate','opacity'].includes(a.transitionProperty)))return 'loading';
     if(!safe(day))return 'blocked';
     if(!day.classList.contains('active')){
       if(window.__cp33Day===date)return 'loading';
@@ -161,7 +195,6 @@
     }
     const qty=single('input',box);
     if(single('.sku-item.active',box)!==day||!qty||qty.value!=='1'||!['text','number','tel'].includes(qty.type))return 'qty';
-    if(list('.sku-item',box).length>2||/预约|取消|需加购|确认支付|开通会员|自动扣款/.test(txt(box)))return 'ambiguous';
     const go=single('.footer-btn',box);
     if(!go||!/^(确定|确认|立即购买|立即购票|下一步|确认购票|确认购买|确认选票)$/.test(txt(go))||!safeAction(go))return 'handoff';
     if(window.__cp33Chosen)return 'repeat';

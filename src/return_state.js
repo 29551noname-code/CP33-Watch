@@ -39,9 +39,21 @@
   if (document.title!=='2026上海动漫文化博览会'||text(solo('.ticket-time'))!=='12.26~12.27'||text(solo('.address-box .left',panel))!=='国家会展中心（上海）') return result('mismatch');
   const price=e=>/^[¥￥]108(\.00)?$/.test(text(e));
   if (!price(solo('.base-info .price-wrap',panel))) return result('price');
-  const modals=layers('.em-modal, .van-popup--center:not(.van-toast--loading), [role=dialog]:not(.van-toast--loading):not(.common-pop)');
+  const rejected=window.__cp33StockRejected===true&&window.__cp33Opened===true;
+  if(rejected&&(busyInput()||navigator.userActivation.hasBeenActive))return result('blocked');
+  const modals=layers('.em-modal, .van-popup--center:not(.van-toast--loading), [role=dialog]:not(.van-toast--loading):not(.common-pop)')
+    .filter(e=>!(rejected&&e.matches('.van-toast.van-toast--text')&&/^(商品)?库存不足$/.test(text(e))&&
+       !e.querySelector('a,button,input,form,iframe,[role=button]')));
   if(modals.length){
     const dialog=modals[0];
+    // Older runs could leave the manual picker covered by this fading toast.
+    // Distinguish it from a captcha. This never authorizes a click or a reload.
+    if(!rejected&&modals.length===1&&dialog.matches('.van-toast.van-toast--text')&&
+       text(dialog)==='商品库存不足'&&dialog.textContent.trim()==='商品库存不足'&&
+       !dialog.querySelector('a,button,input,form,iframe,[role=button]')&&
+       solo('.van-popup--bottom.common-pop')&&!busyInput()&&
+       !/排队中|操作频繁|访问频繁|请完成验证|滑动验证/.test(document.body.innerText))
+      return result('panel','unavailable','stockNotice');
     const wrap=dialog.querySelector('.notice-modal-wrap');
     const ok=wrap?.querySelector('.sure-btn.confirm-btn');
     const normalized=(e)=>e?.textContent.replace(/\s/g,'');
@@ -67,6 +79,7 @@
   if(box){
     const rows=visible('.sku-item',box);
     if(rows.length>2||!price(solo('.buy-price',box))||!text(box).includes('2026上海动漫文化博览会'))return result('panel');
+    if(rejected)return result('panel','unavailable','stockRejected');
     const options=[];
     let sold=0;
     for(const date of days){

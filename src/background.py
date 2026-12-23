@@ -232,7 +232,7 @@ class Browser:
 
     def show(self,key,tabs):
         """Only called from an explicit local click in the Windows controller."""
-        if self.trial or key not in ('home','orders','xm','guideRoute'):return
+        if self.trial or key not in ('home','orders','xm','guideRoute','b'):return
         if key=='home':
             tid=self.home
             if (self.info(tid) or {}).get('url')!=self.landing:self.home=self._create(self.landing,False)
@@ -245,12 +245,16 @@ class Browser:
             tid=tabs.get(key)
             if not tid:return
             page=self.info(tid)
-            if not page and key in ('guideRoute','orders'):
+            if not page and key in ('guideRoute','orders','b'):
                 if _missing(self,tid):
                     _bind(tabs,key,self._create(URL[key],False))
                 return
             # A login or cashier may have replaced the original page. Never navigate it.
             url=urlsplit((page or {}).get('url',''))
+            if key=='b':
+                if url.scheme=='https' and url.netloc in ('show.bilibili.com','passport.bilibili.com'):
+                    self.pipe.call('Target.activateTarget',{'targetId':tid})
+                return
             if url.scheme=='https' and url.netloc=='m.ecom.mgtv.com':
                 self.pipe.call('Target.activateTarget',{'targetId':tid})
             elif key=='xm':self._create(URL[key],False)

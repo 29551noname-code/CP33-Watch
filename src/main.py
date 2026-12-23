@@ -4,6 +4,7 @@ import argparse
 import json
 import msvcrt
 import os
+import secrets
 import sys
 import threading
 import time
@@ -42,6 +43,24 @@ def running():
 def status():
     try:return json.loads((STATE/'status.json').read_text(encoding='utf8'))
     except (OSError,ValueError):return {}
+
+def bili_signal(s):
+    # Only a background worker advertises this per-launch, local button.
+    pid,token,epoch=s.get('pid'),s.get('b_button'),s.get('epoch')
+    if (s.get('version')!=VERSION or s.get('phase')!='监测中' or
+            type(pid) is not int or not 0<pid<=0xffffffff or pid==os.getpid() or
+            type(epoch) not in (float,int) or not 0<=time.time()-epoch<=30 or
+            not isinstance(token,str) or len(token)!=24 or
+            any(c not in '0123456789abcdef' for c in token)):return None
+    return STATE/f'show-b-{pid}-{token}'
+
+def request_bili():
+    if not running():return False
+    path=bili_signal(status())
+    if path is None:return False
+    try:path.touch(exist_ok=False)
+    except OSError:return False
+    return True
 
 def stop():
     if running():(STATE/'STOP').touch()
@@ -123,10 +142,12 @@ class Session:
             self.url='http://127.0.0.1:%d/'%server.server_port
             write('dashboard.txt',self.url)
             try:
+                previous=status()
                 data={'phase':'启动检查','time':watch.stamp(),'epoch':time.time(),
                       'automatic':'正在连接专用浏览器','orders':'等待核验','pid':os.getpid(),
                       'submit_enabled':auto and self.authorization is None,'sources':{},'days':[26,27],'version':VERSION,
                       'last_alert':'暂无','next':{}}
+                data['b_pause']=watch.prior_b_pause(previous)
                 watch.update(data)
                 self.browser=Browser(self.url,kind,minimized=background)
                 try:old=json.loads((STATE/'tabs.json').read_text(encoding='utf8'))
@@ -135,7 +156,9 @@ class Session:
                 write('tabs.json',json.dumps(self.tabs))
                 if self.stopping.is_set():watch.STOP.touch()
                 job=watch.Live(self.browser,self.tabs,auto,authorization=self.authorization,recheck=self.recheck)
-                job.run()
+                job.restore_b(previous)
+                if background:self.run_background(job)
+                else:job.run()
                 if job.state.get('note','').startswith('专用浏览器已断开'):
                     self.error='专用浏览器已断开，监测已停止。请先检查小芒订单，再打开使用向导。'
                     save_error(self.error)
@@ -153,6 +176,32 @@ class Session:
 
     def show(self,key):
         if self.browser:self.browser.show(key,self.tabs)
+
+    def run_background(self,job):
+        # An empty, short-lived signal can only reveal the worker's own B tab.
+        # No URL, browser command or order operation is accepted from the caller.
+        token=job.state['b_button']=secrets.token_hex(12)
+        path=STATE/f'show-b-{os.getpid()}-{token}'
+        stopped=threading.Event()
+        def listen():
+            while not stopped.wait(.35):
+                try:
+                    info=path.lstat()
+                    path.unlink()
+                except OSError:continue
+                if (info.st_size or not 0<=time.time()-info.st_mtime<=5 or
+                        stopped.is_set() or self.stopping.is_set() or (STATE/'STOP').exists() or
+                        job.state.get('phase')!='监测中'):continue
+                try:self.show('b')
+                except Exception:pass  # A closing browser must not interrupt monitoring.
+        listener=threading.Thread(target=listen,name='CP33-bili-button',daemon=True)
+        listener.start()
+        try:job.run()
+        finally:
+            stopped.set()
+            listener.join(timeout=1)
+            try:path.unlink(missing_ok=True)
+            except OSError:pass
 
     def halt(self):
         self.stopping.set()
@@ -321,6 +370,9 @@ def window(args):
     def show(key):
         if app.browser:
             threading.Thread(target=app.show,args=(key,),daemon=True).start()
+        elif key=='b':
+            if not request_bili():
+                messagebox.showinfo('查看 B 站票页','后台任务暂未响应，请稍后重试。也可在专用浏览器中切到原 B 站票页。',parent=root)
         elif key=='home':
             import re,webbrowser
             try:url=(STATE/'dashboard.txt').read_text(encoding='utf8').strip()
@@ -346,6 +398,8 @@ def window(args):
     xm=put('查看小芒商品',lambda:show('xm'),2,1)
     put('打开数据目录',lambda:os.startfile(str(STATE)),3,0)
     halt=put('停止监测',stop_clicked,3,1)
+    bili=put('查看 B 站票页与验证',lambda:show('b'),4,0)
+    bili.grid_configure(columnspan=2)
     links=tk.Frame(main,bg=bg)
     links.pack(fill='x',pady=(4,0))
     setup_button=tk.Button(links,text='打开使用向导',command=open_guide,fg=ink,bg=bg,relief='flat',cursor='hand2')
@@ -374,13 +428,15 @@ def window(args):
             msg.set('运行未完成' if app.error else '自检通过' if app.note else '已停止')
             sub.set(app.error or app.note or '当前已停止。如有提交记录，请查看小芒订单。')
         active=running()
+        remote_b=False
         if not testing and active:
             s=status()
+            remote_b=bili_signal(s) is not None
             if not busy or s.get('pid')==os.getpid():
                 if (guide and busy and s.get('phase')=='监测中' and
                         (s.get('setup_pending') or s.get('setup_step')=='locked')):
                     guide.update(s)
-                mode='等待向导确认' if s.get('setup_pending') else '自动提交 1 张' if s.get('submit_enabled') else '仅监测'
+                mode='暂停提交' if s.get('checkout')=='review-needed' else '等待向导确认' if s.get('setup_pending') else '自动提交 1 张' if s.get('submit_enabled') else '仅监测'
                 msg.set(mode+'  ·  '+str(s.get('phase','启动中')))
                 sub.set(str(s.get('automatic',''))+'\n'+str(s.get('orders',''))+'\n更新于 '+str(s.get('time','')))
         elif not busy and not app.note and not app.error:
@@ -391,6 +447,7 @@ def window(args):
                                text='继续购票设置' if resume else '打开使用向导')
         box.configure(state='disabled' if active or busy else 'readonly')
         for b in (login,xm):b.configure(state='normal' if app.browser and not testing else 'disabled')
+        bili.configure(state='normal' if not testing and (app.browser or remote_b) else 'disabled')
         for b in (dashboard,halt):b.configure(state='normal' if active else 'disabled')
         root.after(800,tick)
     root.protocol('WM_DELETE_WINDOW',close)

@@ -92,11 +92,11 @@ def _parse(html):
         any(name in label and target==url for label,url in entries) for name,target in _CHANNELS.items())
     return {'verified':matched}
 
-def read():
+def _html(host,path,limit):
     # Direct HTTPS sends no saved credentials or cookies and never follows redirects.
     try:
-        with closing(http.client.HTTPSConnection(_HOST,timeout=5)) as conn:
-            conn.request('GET',_PATH,headers={'Accept':'text/html','Accept-Encoding':'identity',
+        with closing(http.client.HTTPSConnection(host,timeout=5)) as conn:
+            conn.request('GET',path,headers={'Accept':'text/html','Accept-Encoding':'identity',
                                                'User-Agent':'CP33Watch/'+VERSION})
             resp=conn.getresponse()
             if resp.status!=200:raise OSError('公告页暂不可用')
@@ -104,10 +104,13 @@ def read():
                     or resp.getheader('Content-Encoding','identity').lower()!='identity'):
                 raise ValueError('无法识别公告页格式')
             length=resp.getheader('Content-Length')
-            if length is not None and not 0<int(length)<=_LIMIT:raise ValueError('公告页长度异常')
-            raw=resp.read(_LIMIT+1)
-            if len(raw)>_LIMIT or (length is not None and len(raw)!=int(length)):
+            if length is not None and not 0<int(length)<=limit:raise ValueError('公告页长度异常')
+            raw=resp.read(limit+1)
+            if len(raw)>limit or (length is not None and len(raw)!=int(length)):
                 raise ValueError('未读到完整的受限长度公告')
     except http.client.HTTPException as exc:
         raise OSError('读取公告页失败') from exc
-    return _parse(raw.decode('utf8'))
+    return raw.decode('utf8')
+
+def read():
+    return _parse(_html(_HOST,_PATH,_LIMIT))

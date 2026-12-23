@@ -149,6 +149,56 @@ class Worker(unittest.TestCase):
         with patch.object(w.bulletin,'read',side_effect=ValueError('unknown')):
             with self.assertRaises(w.BadRead):self.r.pull('organizer')
         w.popup.assert_not_called()
+    def test_portals_cannot_report_inventory_and_do_not_use_browser_tabs(self):
+        fake=dict(date='2026-12-27',tier='普通票',fen=10800,status='有票')
+        public={'returns':dict(ident='5379351592046077',published='12-23 18:13',summary='回流说明'),
+                'wechat':dict(verified=True),'release':dict(version='1.0.6')}
+        for k,result in public.items():
+            with self.subTest(k=k):
+                r=self.r
+                r.other(k,dict(result,stocks=[fake]))
+                self.assertGreaterEqual(r.next[k]-w.time.time(),w.daily(k)-1)
+                if k=='release':
+                    self.assertEqual(r.state['update_version'],'1.0.6')
+                    self.assertNotIn(k,r.state['sources'])
+                else:
+                    v=r.state['sources'][k]
+                    self.assertEqual(v['state'],'limited')
+                    self.assertNotIn('days',v)
+                    self.assertEqual(v['link'],w.trip_portal.URL if k=='wechat' else
+                                     'https://www.sina.cn/news/detail/5379351592046077.html')
+                r.issue(k,'网络不可用')
+                r.background_page=Mock()
+                r.pool=Mock()
+                r.schedule(k)
+                r.background_page.assert_not_called()
+                r.pool.submit.assert_called_once_with(r.pull,k)
+        self.r.od.attempt.assert_not_called()
+        self.c.evaluate.assert_not_called()
+        w.popup.assert_not_called()
+
+    def test_incomplete_or_unverified_public_sources_never_turn_green(self):
+        for k,module in [('returns',w.organizer_feed),('release',w.release_check),('wechat',w.trip_portal)]:
+            with patch.object(module,'read',side_effect=ValueError('untrusted')):
+                with self.assertRaises(w.BadRead):self.r.pull(k)
+        with self.assertRaises(w.BadRead):self.r.other('wechat',dict(verified=False))
+        with self.assertRaises(ValueError):self.r.other('returns',dict(ident='https://example.org'))
+        w.popup.assert_not_called()
+
+    def test_announcement_price_and_schedule_do_not_mean_available(self):
+        r=self.r
+        r.other('feed',dict(list=[],empty=True))
+        self.assertIn('暂无公告',r.state['sources']['feed']['text'])
+        r.other('cpp',dict(label='app',ticketPriceFen=10800,stocks=[]))
+        self.assertIn('108 元',r.state['sources']['cpp']['text'])
+        self.assertEqual(r.state['sources']['cpp']['stock_pages'],0)
+        with self.assertRaisesRegex(w.BadRead,'票档加载失败'):
+            r.other('trip',dict(error='service',scheduleVerified=True,stocks=[
+                dict(date='2026-12-26',tier='普通票',fen=10800,status='有票')]))
+        self.assertNotIn('trip',r.state['sources'])
+        self.r.od.attempt.assert_not_called()
+        w.popup.assert_not_called()
+
     def test_late_second_day_rings_for_new_day_only(self):
         self.other_snapshot('trip',810,(26,'有票'))
         self.other_snapshot('trip',810,(26,'有票'),(27,'有票'))
@@ -573,6 +623,115 @@ class Worker(unittest.TestCase):
         self.assertTrue(self.r.end_now)
         self.r.od.attempt.assert_called_once()
         self.assertEqual(sum('已在小芒订单列表核实' in call.args[0] for call in w.popup.call_args_list),1)
+    def test_sku_failures_are_specific_and_never_echo_page_data(self):
+        cases={'blocked':'遮挡','ambiguous':'票档','price':'108 元','qty':'1 张',
+               'uncertain':'回执','handoff':'选票按钮','other':'场次','unsafeNotice':'提示',
+               'repeat':'重复点击','mismatch':'不符','login':'登录','viewer':'观演人',
+               'foreign':'离开小芒','soldOut':'小芒提示库存不足，未能确认余票。请核对小芒页面。',
+               'private-page-content':'无法识别当前选票状态'}
+        for code,hint in cases.items():
+            with self.subTest(code=code):
+                od=w.order.Order(self.c,Mock(),Mock(),days=(26,27))
+                od.reference='a'*64
+                od.js=Mock(side_effect=['opened',code])
+                with self.assertRaisesRegex(w.order.StopOrder,hint) as error:od.attempt('xm')
+                self.assertNotIn('private-page-content',str(error.exception))
+                with self.assertRaises(w.order.StopOrder):od.attempt('xm')
+                self.assertEqual([call.args[1] for call in od.js.call_args_list],['open','sku'])
+                self.assertFalse(w.order.LOCK.exists())
+    def test_manual_stock_toast_preserves_original_and_never_starts_auto_checkout(self):
+        r=self.r
+        d={**self.d,'state':'panel','day':'unavailable','kind':'stockNotice','idle':False}
+        r.xmstep(d)
+        self.c.new_tab.assert_not_called()
+        self.assertEqual(r.target,'xm')
+        r.submit=False
+        w.order.LOCK.touch()
+        r.xmstep(d)
+        self.c.new_tab.assert_not_called()
+        w.order.LOCK.unlink()
+        self.c.new_tab.return_value='observer'
+        r.xmstep(d)
+        r.xmstep(d)
+        self.c.new_tab.assert_called_once_with(w.URL['xm'],background=True)
+        self.assertEqual(r.target,'observer')
+        self.c.close_tab.assert_not_called()
+        self.c.navigate.assert_not_called()
+        r.od.attempt.assert_not_called()
+        w.popup.assert_not_called()
+
+    def test_owned_stock_rejection_waits_for_new_document_and_rechecks_same_person(self):
+        r=self.r
+        r.od.attempt=w.order.Order.attempt.__get__(r.od)
+        r.od.session_viewer=r.od.reference
+        r.od.js=Mock(side_effect=['opened','chosen','stockRejected'])
+        r.xmload=Mock(return_value={**self.d,'stamp':500})
+        self.c.evaluate.return_value=True
+        now=w.time.time()
+        with patch.object(w.time,'time',return_value=now):
+            self.assertTrue(r.acquire(self.d))
+            self.assertFalse(r.held)
+            self.assertEqual(r.state['checkout'],'')
+            self.assertIn('库存不足',r.state['automatic'])
+            self.assertEqual(r.next['xm'],now+30)
+            self.assertEqual(r.od.stage,'')
+            self.assertFalse(r.od.reference)
+            self.assertEqual(r.od.session_viewer,'a'*64)
+            self.assertIsNone(r.od.day)
+            self.assertFalse(r.acquire(self.d))
+            r.xread.return_value={**self.d,'state':'panel','day':'unavailable','kind':'stockRejected','idle':False}
+            r.read_xm()
+            r.xmload.assert_not_called()
+        with patch.object(w.time,'time',return_value=now+31):
+            self.assertEqual(r.read_xm()['stamp'],500)
+            self.assertFalse(r.acquire({**self.d,'stamp':500}))
+            r.xmload.assert_called_once()
+        self.assertEqual([call.args[1] for call in r.od.js.call_args_list],['open','sku','review'])
+        w.popup.assert_not_called()
+        self.assertFalse(w.order.LOCK.exists())
+
+    def test_stock_rejection_with_submit_record_can_only_check_orders(self):
+        def response(t,action,**kwargs):
+            if action=='open':return 'opened'
+            w.order.LOCK.touch()
+            return 'stockRejected'
+        r=self.r
+        r.od.attempt=w.order.Order.attempt.__get__(r.od)
+        r.od.js=Mock(side_effect=response)
+        self.assertTrue(r.acquire(self.d))
+        self.assertTrue(r.tracking)
+        self.assertTrue(w.order.LOCK.is_file())
+        self.assertNotIn('reopen',r.extra)
+        self.assertFalse(r.acquire(self.d))
+        self.c.navigate.assert_not_called()
+
+    def test_sku_uncertain_never_replays_or_submits(self):
+        r=self.r
+        r.od.attempt=w.order.Order.attempt.__get__(r.od)
+        r.od.refresh=Mock()
+        self.c.evaluate.side_effect=['opened',None]
+        self.assertTrue(r.acquire(self.d))
+        self.assertEqual(r.state['checkout'],'review-needed')
+        self.assertIn('回执',r.state['automatic'])
+        for _ in range(2):
+            r.schedule('xm')
+            self.assertFalse(r.acquire(self.d))
+        self.assertEqual(self.c.evaluate.call_count,2)
+        self.assertFalse(r.continuing)
+        self.assertFalse(w.order.LOCK.exists())
+        r.od.refresh.assert_not_called()
+    def test_sku_loading_resumes_only_owned_stage_and_requires_review(self):
+        r=self.r
+        r.od.attempt=w.order.Order.attempt.__get__(r.od)
+        r.od.js=Mock(side_effect=['opened','loading','chosen','viewer'])
+        self.assertTrue(r.acquire(self.d))
+        self.assertTrue(r.continuing)
+        r.schedule('xm')
+        r.schedule('xm')
+        self.assertEqual(r.state['checkout'],'review-needed')
+        self.assertFalse(r.acquire(self.d))
+        self.assertFalse(w.order.LOCK.exists())
+        self.assertEqual([call.args[1] for call in r.od.js.call_args_list],['open','sku','sku','review'])
     def test_late_confirmation_does_not_reopen(self):
         self.r.od.attempt.return_value='waiting'
         self.r.od.advance=Mock(side_effect=['waiting','pending'])
@@ -872,10 +1031,16 @@ class Worker(unittest.TestCase):
         with self.assertRaises(w.BadRead):self.r.cycle('xm')
         self.r.od.attempt.assert_not_called()
     def test_rate_limit(self):
-        self.c.evaluate.return_value={'http':429}
-        with self.assertRaises(w.Pause):self.r.bstep()
-        self.assertEqual(self.r.next['b'],float('inf'))
+        self.c.evaluate.return_value={'http':429,'stamp':42}
+        with patch.object(w.time,'time',return_value=1000):
+            with self.assertRaises(w.Pause) as exc:self.r.bstep()
+            self.r.issue('b',exc.exception,True)
+            self.assertEqual(self.r.next['b'],1120)
+            self.c.evaluate.reset_mock()
+            self.assertTrue(self.r.read_b()['local'])
+            self.c.evaluate.assert_not_called()
         self.r.od.attempt.assert_not_called()
+        w.popup.assert_not_called()
     def test_xm_rate_limit(self):
         self.c.evaluate.return_value=dict(state='loading',limited=True,stamp=150)
         with self.assertRaises(w.Pause):w.Live.xread(self.r)

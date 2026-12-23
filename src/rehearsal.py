@@ -32,6 +32,8 @@ NOTICE="""<div id="shade" class="van-overlay" style="position:fixed;inset:0;opac
 </div><div class="sure-btn confirm-btn">知道了</div></div></div>"""
 CONFIRM='<h2>确认订单</h2><div>2026上海动漫文化博览会</div><div>12月26日 day1 普通票</div><div>¥108 ×1</div><div>观演人：测试甲</div><div>身份证：11*************22</div><div>合计 ￥108.00</div>'
 SUBMIT='<button class="submit-btn">提交订单</button>'
+SKU_WARNING='<div class="warn-tips"><p class="warn"><span class="txt">友情提示：若商品订购数量和频次超出合理范围，经小芒平台系统判定，订单将会被取消。</span></p></div>'
+SKU_BUY='<button class="footer-btn">立即购买</button>'
 SCRIPT="""<script>
 const app=document.getElementById('app');
 window.stats={entry:0,day:0,confirm:0,submit:0,pay:0};
@@ -47,7 +49,7 @@ if(expected===27){
 document.querySelector('#go').onclick=()=>{
  stats.entry++;
  setTimeout(()=>{
- app.insertAdjacentHTML('beforeend','<div class="van-popup--bottom common-pop">2026上海动漫文化博览会<b class="buy-price">¥108</b><div class="sku-item">12月26日 day1</div><div class="sku-item active">12月27日 day2</div><input type="number" value="1"><button class="footer-btn">确认购票</button></div>');
+ app.insertAdjacentHTML('beforeend','<div class="van-popup--bottom common-pop" role="dialog" tabindex="0">2026上海动漫文化博览会<b class="buy-price">¥108</b><div class="sku-item">12月26日 day1</div><div class="sku-item active">12月27日 day2</div><input type="number" value="1">DEMO_SKU_FOOTER</div>');
  if(expected===27){
    document.querySelector('.sku-item').className='sku-item active out-stock';
    document.querySelectorAll('.sku-item')[1].className='sku-item';
@@ -71,7 +73,7 @@ document.querySelector('#go').onclick=()=>{
  };
  },1700);
 };
-</script>""".replace('DEMO_CONFIRM',CONFIRM+SUBMIT)
+</script>""".replace('DEMO_CONFIRM',CONFIRM+SUBMIT).replace('DEMO_SKU_FOOTER',SKU_WARNING+SKU_BUY)
 LIST="""<div class="order-list-header"><div class="tab-items"><span class="tab-item active">全部</span></div></div>
 <div class="order-list-content">%s</div>"""
 PENDING="""<div class="order-item"><h2>待付款</h2><div>2026上海动漫文化博览会</div><div>12月26日 day1 普通票 ×1</div><b>合计 ¥108.00</b></div>
@@ -183,7 +185,43 @@ def check_product_styles(c,tab,job):
     assert job.od.js(tab,'sku')=='handoff'
     c.evaluate(tab,"document.querySelector('.footer-btn').classList.remove('gray')")
     assert job.xread()['day']=='selected'
-    c.evaluate(tab,"demoBox.remove()")
+    # Only the exact non-interactive platform warning may contain “取消”.
+    c.evaluate(tab,"demoBox.querySelector('.footer-btn').remove();demoBox.addEventListener('click',()=>window.testClicks++,true)")
+    base=c.evaluate(tab,'demoBox.innerHTML')
+    for suffix,expected in (
+        (SKU_WARNING+'<button>取消</button>'+SKU_BUY,('ambiguous',)),
+        (SKU_WARNING+'<button>取消预约</button>'+SKU_BUY,('ambiguous',)),
+        (SKU_WARNING+SKU_BUY.replace('立即购买','立即购买并支付'),('handoff','blocked','ambiguous')),
+        (SKU_WARNING.replace('将会被取消','将被取消')+SKU_BUY,('ambiguous',)),
+        (SKU_WARNING.replace('warn-tips','tips')+SKU_BUY,('ambiguous',)),
+        ('<div role="button">'+SKU_WARNING+'</div>'+SKU_BUY,('ambiguous',))):
+        assert c.evaluate(tab,'demoBox.innerHTML='+json.dumps(base+suffix)+';true') is True
+        result=job.od.js(tab,'sku')
+        assert result in expected,(result,expected)
+        assert c.evaluate(tab,'window.testClicks===0 && !window.__cp33Chosen') is True
+    assert c.evaluate(tab,'demoBox.innerHTML='+json.dumps(base+SKU_WARNING+SKU_BUY)+';true') is True
+    c.evaluate(tab,"""demoBox.insertAdjacentHTML('afterend','<div class="van-toast">库存不足</div>')""")
+    assert job.od.js(tab,'sku')=='soldOut'
+    assert c.evaluate(tab,'window.testClicks===0 && !window.__cp33Chosen') is True
+    c.evaluate(tab,"""(()=>{
+      const toast=document.querySelector('.van-toast');
+      toast.className='van-popup van-popup--center van-toast van-toast--text van-fade-leave-active';
+      toast.setAttribute('role','dialog');toast.innerText='商品库存不足';
+    })()""")
+    assert job.xread()['kind']=='stockNotice'
+    assert job.od.js(tab,'review')=='soldOut'  # A user-opened picker is never ours.
+    c.evaluate(tab,"window.__cp33Opened=true")
+    for stage in ('sku','review'):
+        assert job.od.js(tab,stage)=='stockRejected'
+        snap=job.xread()
+        assert (snap['state'],snap['day'],snap['kind'])==('panel','unavailable','stockRejected')
+    assert job.od.js(tab,'submit')!='stockRejected'
+    c.evaluate(tab,"document.querySelector('.van-toast').innerText='请完成验证'")
+    assert job.od.js(tab,'review')=='blocked'
+    assert c.evaluate(tab,'window.testClicks===0 && !window.__cp33Chosen') is True
+    c.evaluate(tab,"document.querySelector('.van-toast').remove()")
+    assert job.xread()['kind']=='stockRejected'
+    c.evaluate(tab,"delete window.__cp33Opened;delete window.__cp33StockRejected;demoBox.remove()")
     assert c.evaluate(tab,"window.testClicks")==0
     assert job.xread()['state']=='entry'
     return True
@@ -279,6 +317,8 @@ def run(day, kind="auto"):
         def update(s):
             stage=s.get('checkout')
             if stage and (not steps or steps[-1]!=stage):steps.append(stage)
+            if stage=='review':
+                assert c.evaluate(tabs['xm'],'window.stats')==dict(entry=1,day=1,confirm=1,submit=0,pay=0)
             if stage=='submitted':
                 assert c.evaluate(tabs['xm'],'window.stats.submit')==1
                 srv.submitted=True
