@@ -573,6 +573,49 @@ class Worker(unittest.TestCase):
         self.assertTrue(self.r.end_now)
         self.r.od.attempt.assert_called_once()
         self.assertEqual(sum('已在小芒订单列表核实' in call.args[0] for call in w.popup.call_args_list),1)
+    def test_sku_failures_are_specific_and_never_echo_page_data(self):
+        cases={'blocked':'遮挡','ambiguous':'票档','price':'108 元','qty':'1 张',
+               'uncertain':'回执','handoff':'选票按钮','other':'场次','unsafeNotice':'提示',
+               'repeat':'重复点击','mismatch':'不符','login':'登录','viewer':'观演人',
+               'foreign':'离开小芒','soldOut':'小芒提示库存不足，未能确认余票。请核对小芒页面。',
+               'private-page-content':'无法识别当前选票状态'}
+        for code,hint in cases.items():
+            with self.subTest(code=code):
+                od=w.order.Order(self.c,Mock(),Mock(),days=(26,27))
+                od.reference='a'*64
+                od.js=Mock(side_effect=['opened',code])
+                with self.assertRaisesRegex(w.order.StopOrder,hint) as error:od.attempt('xm')
+                self.assertNotIn('private-page-content',str(error.exception))
+                with self.assertRaises(w.order.StopOrder):od.attempt('xm')
+                self.assertEqual([call.args[1] for call in od.js.call_args_list],['open','sku'])
+                self.assertFalse(w.order.LOCK.exists())
+    def test_sku_uncertain_never_replays_or_submits(self):
+        r=self.r
+        r.od.attempt=w.order.Order.attempt.__get__(r.od)
+        r.od.refresh=Mock()
+        self.c.evaluate.side_effect=['opened',None]
+        self.assertTrue(r.acquire(self.d))
+        self.assertEqual(r.state['checkout'],'review-needed')
+        self.assertIn('回执',r.state['automatic'])
+        for _ in range(2):
+            r.schedule('xm')
+            self.assertFalse(r.acquire(self.d))
+        self.assertEqual(self.c.evaluate.call_count,2)
+        self.assertFalse(r.continuing)
+        self.assertFalse(w.order.LOCK.exists())
+        r.od.refresh.assert_not_called()
+    def test_sku_loading_resumes_only_owned_stage_and_requires_review(self):
+        r=self.r
+        r.od.attempt=w.order.Order.attempt.__get__(r.od)
+        r.od.js=Mock(side_effect=['opened','loading','chosen','viewer'])
+        self.assertTrue(r.acquire(self.d))
+        self.assertTrue(r.continuing)
+        r.schedule('xm')
+        r.schedule('xm')
+        self.assertEqual(r.state['checkout'],'review-needed')
+        self.assertFalse(r.acquire(self.d))
+        self.assertFalse(w.order.LOCK.exists())
+        self.assertEqual([call.args[1] for call in r.od.js.call_args_list],['open','sku','sku','review'])
     def test_late_confirmation_does_not_reopen(self):
         self.r.od.attempt.return_value='waiting'
         self.r.od.advance=Mock(side_effect=['waiting','pending'])

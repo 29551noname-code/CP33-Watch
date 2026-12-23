@@ -45,6 +45,24 @@ VIEWER_FAILURES={
     'wrong':'不是本次活动，请核对专用浏览器中的小芒页面。',
 }
 
+# The monitor displays these messages verbatim. Never include browser output.
+SKU_FAILURES={
+    'blocked':'选票页在前台、场次按钮被遮挡或页面需要验证。',
+    'ambiguous':'票档或购票条件不明确，无法确定唯一可选场次。',
+    'price':'无法核实活动名称或 108 元票价。',
+    'qty':'无法核实只选中了一个场次、数量为 1 张。',
+    'uncertain':'未收到选票操作的明确回执，不会重复点击。',
+    'handoff':'无法确认选票按钮只会进入下一步。',
+    'other':'无法识别本次选票页面，请核对活动和场次。',
+    'unsafeNotice':'选票页出现无法核实的提示，请本人查看。',
+    'soldOut':'小芒提示库存不足，未能确认余票。请核对小芒页面。',
+    'repeat':'已操作过选票按钮，不会重复点击。',
+    'mismatch':'选中的场次与本次购票目标不符。',
+    'login':'选票时小芒要求重新登录。',
+    'viewer':'选票时无法确认已预选的观演人。',
+    'foreign':'页面已离开小芒。',
+}
+
 class ViewerChanged(StopOrder):
     """The single preset has changed during the current authorization."""
 
@@ -187,7 +205,7 @@ class Order:
                 self.stage=''
                 return 'noDay'
             if r not in ('chosen','checkout'):
-                raise StopOrder('选票信息无法确认或需要本人操作，未提交，请核对。')
+                raise StopOrder(SKU_FAILURES.get(r,'无法识别当前选票状态。')+'程序未提交订单。')
             self.stage='review'
             self.progress('review')
             self.log('已进入选票流程，正在核对订单与预选人。')
