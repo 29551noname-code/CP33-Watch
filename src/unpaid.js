@@ -132,6 +132,23 @@
     window.__cp33Opened=true;e.click();return 'opened';
   }
   const checkout=!detail&&/(?:order|checkout|trade|settle|buy|ticket)/i.test(path)&&/确认订单|订单确认/.test(document.title+' '+body.slice(0,100));
+  if(detail&&(action==='sku'||action==='review')){
+    const toast=single('.van-toast,[role=status]');
+    if(toast&&/库存不足|已抢光|已售罄|无票/.test(txt(toast))){
+      // A hidden Vant toast can stay in its fade-out state indefinitely.
+      // Only a plain stock rejection on our own picker may resume observation.
+      const picker=single('.van-popup--bottom.common-pop');
+      if(window.__cp33Opened===true&&!navigator.userActivation.hasBeenActive&&!document.hasFocus()&&
+         toast.matches('.van-toast.van-toast--text')&&/^(商品)?库存不足$/.test(txt(toast))&&
+         strip(toast.textContent)===txt(toast)&&!toast.querySelector(controls+',input,a,form,iframe')&&
+         picker&&txt(picker).includes(title)&&exactFee(single('.buy-price',picker))&&
+         !list('.em-modal,.van-popup--center,[role=dialog]').some(e=>e!==toast&&e!==picker)){
+        window.__cp33StockRejected=true;
+        return 'stockRejected';
+      }
+      return 'soldOut';
+    }
+  }
   if(action==='sku'){
     if(checkout)return 'checkout';
     if(!detail)return 'loading';

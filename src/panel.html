@@ -125,9 +125,9 @@ function tick(){
  el('warning').hidden=!warn;put(el('warning'),warn);
  if(!data)return;
  const stage=data.checkout||'';
- put(el('mode'),!active?'未实时连接':stage&&['submitted','uncertain','checking','cashier','pending','paid','closed','rejected'].includes(stage)?'只查单':data.setup_pending?'等待向导确认':data.submit_enabled?'自动提交 1 张':'只监测');
+ put(el('mode'),!active?'未实时连接':stage==='review-needed'?'暂停提交':stage&&['submitted','uncertain','checking','cashier','pending','paid','closed','rejected'].includes(stage)?'只查单':data.setup_pending?'等待向导确认':data.submit_enabled?'自动提交 1 张':'只监测');
  const status={sku:'正在选票',review:'核对观演人、票数与金额',submitted:'已点击提交，等待回执',uncertain:'提交结果待核实',cashier:'出现收款或下单提示，正在查单',rejected:'页面提示失败，核实订单中',checking:'查单中，尚未确认待付款',pending:'已核实待付款',paid:'已付款',closed:'订单已失效','review-needed':'请本人核对原页'};
- put(el('checkoutStage'),!active?'最后记录，当前未实时更新':status[stage]||data.automatic);
+ put(el('checkoutStage'),!active?'最后记录，当前未实时更新':stage==='review-needed'?data.automatic:status[stage]||data.automatic);
  const step=({sku:1,review:2,submitted:3,uncertain:3,cashier:3,rejected:3,checking:3,pending:4,paid:5})[stage]??(stage?-1:0);
  [...document.querySelectorAll('.path span')].forEach((s,i)=>s.className=active&&step>=0?(i<step?'done':i===step?'now':''):'');
  el('action').hidden=!stage||['sku','review','closed','paid'].includes(stage);
@@ -141,7 +141,7 @@ function tick(){
    const staleResult=!active||expired(k)||(due===null&&data.sources?.[k]?.state==='positive'&&!(k==='xm'&&stage==='pending'));
    c.row.classList.toggle('old',staleResult&&!!data.sources?.[k]?.text);
    c.when.classList.toggle('delay',expired(k));
-   put(c.next,expired(k)?'待复核':txt);
+   put(c.next,active&&k==='b'&&data.b_pause?(data.b_pause.manual?'待本人核对':txt):expired(k)?'待复核':txt);
  }
 }
 window.cp33Update=d=>{
@@ -149,7 +149,8 @@ window.cp33Update=d=>{
  if(data?.epoch===d.epoch)return;
  for(const [k,c] of Object.entries(sources)){
   const r=d.sources[k]||{},prev=data?.sources?.[k];
-  if(r.link&&/^https:\/\//.test(r.link))c.a.href=r.link;
+  if(k==='b'&&d.b_pause?.manual)c.a.removeAttribute('href');
+  else if(r.link&&/^https:\/\//.test(r.link))c.a.href=r.link;
   c.row.className='row '+(r.state||'');
   c.detail.textContent=r.text||'等候首轮检查';
   if(Number.isInteger(r.stock_pages)){

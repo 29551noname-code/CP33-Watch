@@ -589,6 +589,51 @@ class Worker(unittest.TestCase):
                 with self.assertRaises(w.order.StopOrder):od.attempt('xm')
                 self.assertEqual([call.args[1] for call in od.js.call_args_list],['open','sku'])
                 self.assertFalse(w.order.LOCK.exists())
+    def test_owned_stock_rejection_waits_for_new_document_and_rechecks_same_person(self):
+        r=self.r
+        r.od.attempt=w.order.Order.attempt.__get__(r.od)
+        r.od.session_viewer=r.od.reference
+        r.od.js=Mock(side_effect=['opened','chosen','stockRejected'])
+        r.xmload=Mock(return_value={**self.d,'stamp':500})
+        self.c.evaluate.return_value=True
+        now=w.time.time()
+        with patch.object(w.time,'time',return_value=now):
+            self.assertTrue(r.acquire(self.d))
+            self.assertFalse(r.held)
+            self.assertEqual(r.state['checkout'],'')
+            self.assertIn('库存不足',r.state['automatic'])
+            self.assertEqual(r.next['xm'],now+30)
+            self.assertEqual(r.od.stage,'')
+            self.assertFalse(r.od.reference)
+            self.assertEqual(r.od.session_viewer,'a'*64)
+            self.assertIsNone(r.od.day)
+            self.assertFalse(r.acquire(self.d))
+            r.xread.return_value={**self.d,'state':'panel','day':'unavailable','kind':'stockRejected','idle':False}
+            r.read_xm()
+            r.xmload.assert_not_called()
+        with patch.object(w.time,'time',return_value=now+31):
+            self.assertEqual(r.read_xm()['stamp'],500)
+            self.assertFalse(r.acquire({**self.d,'stamp':500}))
+            r.xmload.assert_called_once()
+        self.assertEqual([call.args[1] for call in r.od.js.call_args_list],['open','sku','review'])
+        w.popup.assert_not_called()
+        self.assertFalse(w.order.LOCK.exists())
+
+    def test_stock_rejection_with_submit_record_can_only_check_orders(self):
+        def response(t,action,**kwargs):
+            if action=='open':return 'opened'
+            w.order.LOCK.touch()
+            return 'stockRejected'
+        r=self.r
+        r.od.attempt=w.order.Order.attempt.__get__(r.od)
+        r.od.js=Mock(side_effect=response)
+        self.assertTrue(r.acquire(self.d))
+        self.assertTrue(r.tracking)
+        self.assertTrue(w.order.LOCK.is_file())
+        self.assertNotIn('reopen',r.extra)
+        self.assertFalse(r.acquire(self.d))
+        self.c.navigate.assert_not_called()
+
     def test_sku_uncertain_never_replays_or_submits(self):
         r=self.r
         r.od.attempt=w.order.Order.attempt.__get__(r.od)
@@ -915,10 +960,16 @@ class Worker(unittest.TestCase):
         with self.assertRaises(w.BadRead):self.r.cycle('xm')
         self.r.od.attempt.assert_not_called()
     def test_rate_limit(self):
-        self.c.evaluate.return_value={'http':429}
-        with self.assertRaises(w.Pause):self.r.bstep()
-        self.assertEqual(self.r.next['b'],float('inf'))
+        self.c.evaluate.return_value={'http':429,'stamp':42}
+        with patch.object(w.time,'time',return_value=1000):
+            with self.assertRaises(w.Pause) as exc:self.r.bstep()
+            self.r.issue('b',exc.exception,True)
+            self.assertEqual(self.r.next['b'],1120)
+            self.c.evaluate.reset_mock()
+            self.assertTrue(self.r.read_b()['local'])
+            self.c.evaluate.assert_not_called()
         self.r.od.attempt.assert_not_called()
+        w.popup.assert_not_called()
     def test_xm_rate_limit(self):
         self.c.evaluate.return_value=dict(state='loading',limited=True,stamp=150)
         with self.assertRaises(w.Pause):w.Live.xread(self.r)

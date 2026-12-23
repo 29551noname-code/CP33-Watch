@@ -39,7 +39,11 @@
   if (document.title!=='2026上海动漫文化博览会'||text(solo('.ticket-time'))!=='12.26~12.27'||text(solo('.address-box .left',panel))!=='国家会展中心（上海）') return result('mismatch');
   const price=e=>/^[¥￥]108(\.00)?$/.test(text(e));
   if (!price(solo('.base-info .price-wrap',panel))) return result('price');
-  const modals=layers('.em-modal, .van-popup--center:not(.van-toast--loading), [role=dialog]:not(.van-toast--loading):not(.common-pop)');
+  const rejected=window.__cp33StockRejected===true&&window.__cp33Opened===true;
+  if(rejected&&(busyInput()||navigator.userActivation.hasBeenActive))return result('blocked');
+  const modals=layers('.em-modal, .van-popup--center:not(.van-toast--loading), [role=dialog]:not(.van-toast--loading):not(.common-pop)')
+    .filter(e=>!(rejected&&e.matches('.van-toast.van-toast--text')&&/^(商品)?库存不足$/.test(text(e))&&
+       !e.querySelector('a,button,input,form,iframe,[role=button]')));
   if(modals.length){
     const dialog=modals[0];
     const wrap=dialog.querySelector('.notice-modal-wrap');
@@ -67,6 +71,7 @@
   if(box){
     const rows=visible('.sku-item',box);
     if(rows.length>2||!price(solo('.buy-price',box))||!text(box).includes('2026上海动漫文化博览会'))return result('panel');
+    if(rejected)return result('panel','unavailable','stockRejected');
     const options=[];
     let sold=0;
     for(const date of days){

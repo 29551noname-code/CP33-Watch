@@ -203,8 +203,24 @@ def check_product_styles(c,tab,job):
     c.evaluate(tab,"""demoBox.insertAdjacentHTML('afterend','<div class="van-toast">库存不足</div>')""")
     assert job.od.js(tab,'sku')=='soldOut'
     assert c.evaluate(tab,'window.testClicks===0 && !window.__cp33Chosen') is True
+    c.evaluate(tab,"""(()=>{
+      const toast=document.querySelector('.van-toast');
+      toast.className='van-popup van-popup--center van-toast van-toast--text van-fade-leave-active';
+      toast.setAttribute('role','dialog');toast.innerText='商品库存不足';
+    })()""")
+    assert job.od.js(tab,'review')=='soldOut'  # A user-opened picker is never ours.
+    c.evaluate(tab,"window.__cp33Opened=true")
+    for stage in ('sku','review'):
+        assert job.od.js(tab,stage)=='stockRejected'
+        snap=job.xread()
+        assert (snap['state'],snap['day'],snap['kind'])==('panel','unavailable','stockRejected')
+    assert job.od.js(tab,'submit')!='stockRejected'
+    c.evaluate(tab,"document.querySelector('.van-toast').innerText='请完成验证'")
+    assert job.od.js(tab,'review')=='blocked'
+    assert c.evaluate(tab,'window.testClicks===0 && !window.__cp33Chosen') is True
     c.evaluate(tab,"document.querySelector('.van-toast').remove()")
-    c.evaluate(tab,"demoBox.remove()")
+    assert job.xread()['kind']=='stockRejected'
+    c.evaluate(tab,"delete window.__cp33Opened;delete window.__cp33StockRejected;demoBox.remove()")
     assert c.evaluate(tab,"window.testClicks")==0
     assert job.xread()['state']=='entry'
     return True
