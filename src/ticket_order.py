@@ -9,6 +9,7 @@ from urllib.parse import urlsplit, parse_qs
 
 from paths import ASSETS as ROOT, STATE
 from rules import URL, allowed
+from background import IDLE_BEFORE_RELOAD
 JS=(ROOT/'unpaid.js').read_text(encoding='utf-8').strip()
 # One persistent purchase lock covers both days and all copies for this Windows user.
 LOCK=STATE/'order-attempt.lock'
@@ -25,6 +26,24 @@ def new_salt():return secrets.token_hex(16)
 def valid_ref(ref):return isinstance(ref,str) and bool(re.fullmatch('[0-9a-f]{64}',ref))
 
 class StopOrder(Exception):pass
+
+class CheckFailed(StopOrder):
+    # Only fixed local messages may be shown. Never pass through page text.
+    def __init__(self,page,reason):
+        self.page=page
+        super().__init__(page+reason)
+
+class LoginExpired(StopOrder):pass
+class ExistingOrder(StopOrder):pass
+
+VIEWER_FAILURES={
+    'viewerMultiple':'显示多位观演人，请只预选一位并保存。',
+    'viewerUnset':'还没有保存预选，请在小芒确认一位观演人。',
+    'viewerFormat':'无法核对姓名或打码证件格式，请在小芒核对。不要发送证件信息。',
+    'blocked':'有弹窗或验证，请在小芒处理后返回实时面板。',
+    'loading':'还没完整显示已预选信息，请确认保存后再复查。',
+    'wrong':'不是本次活动，请核对专用浏览器中的小芒页面。',
+}
 
 class ViewerChanged(StopOrder):
     """The single preset has changed during the current authorization."""
@@ -75,33 +94,56 @@ class Order:
             if time.monotonic()>=end:return 'loading' if r=='loading' else 'uncertain'
             time.sleep(.25)
     def refresh(self,t,which):
-        addr=self.page(t)
-        if not (isguide(addr) if which=='reference' else isorders(addr)):
-            raise StopOrder('专用核验页已切换或关闭，已停止操作。')
-        # The site appends tracking parameters after login. Validate the exact
-        # product AND activity, then navigate only to our fixed public address.
-        addr=URL['guideRoute'] if which=='reference' else ORDER_URL
-        old=self.c.evaluate(t,'document.hidden && !document.querySelector("input:focus,textarea:focus") ? Math.floor(performance.timeOrigin) : null',timeout=3)
-        if type(old) not in (int,float):raise StopOrder('专用核验页正在使用，未刷新。')
+        viewer=which=='reference'
+        page='预选页' if viewer else '订单页'
+        def check_page():
+            current=self.page(t)
+            if at(current,'/login'):raise LoginExpired('小芒登录已过期，请在专用浏览器重新登录。')
+            if not (isguide(current) if viewer else at(current,'/order-list')):
+                raise CheckFailed(page,'已切换或关闭，请打开本次活动的页面。')
+        # Activating the dashboard can complete before Chromium reports this tab hidden.
+        # Wait locally only, never navigate an active page or retry a failed navigation.
+        end=time.monotonic()+1.5
+        while True:
+            self.check()
+            check_page()
+            old=self.c.evaluate(t,'('+IDLE_BEFORE_RELOAD+') ? Math.floor(performance.timeOrigin) : null',timeout=3)
+            if type(old) in (int,float):break
+            if time.monotonic()>=end:
+                raise CheckFailed(page,'仍在前台或有弹窗。请处理后切回同一窗口的实时面板，再复查。')
+            time.sleep(.15)
+        # Login may append tracking parameters. Discard them and request only the canonical page.
+        addr=URL['guideRoute'] if viewer else ORDER_URL
         self.check()
-        if not self.c.navigate(t,addr):raise StopOrder('小芒核验页未打开。')
+        check_page()
+        if not self.c.navigate(t,addr):raise CheckFailed(page,'未能刷新。请切回实时面板后再复查。')
         # Guard against reading the same document after an incomplete navigation.
         end=time.monotonic()+6
         while time.monotonic()<end:
             new=self.c.evaluate(t,'Math.floor(performance.timeOrigin)',timeout=3)
             if type(new) in (int,float) and new>old:break
             time.sleep(.25)
-        else:raise StopOrder('小芒核验页未刷新，不能确定当前状态。')
-        return self.js(t,which,wait=8)
+        else:raise CheckFailed(page,'加载超时，请等待页面恢复后再复查。')
+        check_page()
+        result=self.js(t,which,wait=8)
+        check_page()
+        return result
     def precheck(self):
         if LOCK.exists():raise StopOrder('已有提交记录，先核对订单，禁止重复提交。')
         r=self.refresh(self.viewer,'reference')
-        if not valid_ref(r):raise StopOrder('不能确认唯一已预选观演人，请在小芒查看。')
+        if r=='login':raise LoginExpired('预选页需要登录，请在小芒登录后复查。')
+        if not valid_ref(r):
+            raise CheckFailed('预选页',VIEWER_FAILURES.get(r,'无法确认唯一预选人，请在小芒核对后复查。'))
         if self.session_viewer and self.session_viewer!=r:
             self.reference=''
             raise ViewerChanged('本次监测期间预选人已变化，已停止自动提交。请核对订单后重新设置。')
-        if self.refresh(self.orders,'empty')!='empty':
-            raise StopOrder('小芒订单列表非空或读取失败，停止自动下单以免重复。')
+        result=self.refresh(self.orders,'empty')
+        if result in ('existing','otherOrder'):
+            raise ExistingOrder('已核实预选人，但小芒订单列表非空，请先查单。')
+        if result=='login':raise LoginExpired('订单页需要重新登录。')
+        if result!='empty':
+            reason='有弹窗或验证，请在小芒处理。' if result=='blocked' else '未能确认“全部”列表为空，请先核对订单。'
+            raise CheckFailed('订单页',reason)
         # A transient login failure can clear reference. Never silently rebind authorization.
         self.session_viewer=self.reference=r
         self.log('只读核验完成，唯一预选观演人已核实，全部订单为空。仅允许 108 元 1 张，提交一次，禁止付款。')

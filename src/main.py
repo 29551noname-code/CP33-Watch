@@ -67,6 +67,7 @@ def selftest(kind):
     def write_report():
         report.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf8')
     write_report()
+    step='打开本机实时面板'
     try:
         server=stream.start(0)
         try:
@@ -75,15 +76,19 @@ def selftest(kind):
                 if b'CP33' not in response.read():raise RuntimeError('Panel unavailable')
             result['dashboard']=True
         finally:server.shutdown();server.server_close()
+        step='检查提醒窗口'
         if not watch.popup('本地测试，未下真实订单',urgent=True,dry=True):
             raise RuntimeError('Notification window failed')
         result['notification_window']='已验证隐藏测试窗口'
         for day in (26,27):
+            step=f'模拟 12 月 {day} 日购票'
             result['orders'].append(rehearsal.run(day,browser))
             write_report()
         result['ok']=True
     except Exception as exc:
         result['error_type']=type(exc).__name__
+        result['failed_step']=step
+        exc.cp33_test_step=step
         if isinstance(exc,OSError):
             result['windows_error']=getattr(exc,'winerror',None)
             result['test_profile']=any(p in str(exc.filename) for p in ('CP33-sim-','CP33-dom-'))
@@ -131,6 +136,9 @@ class Session:
                 if self.stopping.is_set():watch.STOP.touch()
                 job=watch.Live(self.browser,self.tabs,auto,authorization=self.authorization,recheck=self.recheck)
                 job.run()
+                if job.state.get('note','').startswith('专用浏览器已断开'):
+                    self.error='专用浏览器已断开，监测已停止。请先检查小芒订单，再打开使用向导。'
+                    save_error(self.error)
             except Exception as exc:
                 data=status()
                 data.update(phase='异常停止',automatic='请检查专用浏览器和订单，未自动重试',
@@ -167,12 +175,29 @@ class Session:
         self.thread.start()
 
 def describe(exc):
+    test=getattr(exc,'cp33_test_step','')
+    prefix='本机自检在“'+test+'”这一步停止，未下真实订单。' if test else ''
+    return prefix+error_help(exc)
+
+def error_help(exc):
     from background import BrowserError
     if isinstance(exc,(BrowserError,AlreadyRunning)):return str(exc)
     if isinstance(exc,PermissionError) and 'CP33-sim-' in str(exc.filename):
         return '本机自检的临时文件仍被占用或无法访问。请稍后重试或换一个浏览器。自检没有提交真实订单。'
     if isinstance(exc,ValueError) and str(exc).startswith('CP33'):return str(exc)
-    return '运行未完成（'+type(exc).__name__+'）。请检查浏览器后重试，或切换 Edge / Chrome。购买前请先查看小芒订单。'
+    if isinstance(exc,FileNotFoundError):
+        return '缺少运行文件。用 ZIP 时请先点“全部解压”，再打开文件夹里的 CP33Watch.exe。也可下载单文件版。'
+    if isinstance(exc,PermissionError):
+        return 'Windows 不允许访问程序需要的文件。请先退出旧版，并把程序放到自己的下载文件夹再试。'
+    if isinstance(exc,(ConnectionError,TimeoutError)):
+        return '连接中断或等待超时。请确认网络正常、专用浏览器仍开着，再核对小芒订单。'
+    if str(exc)=='Notification window failed':
+        return '提醒窗口没有响应。请退出旧版后重试，检查 Windows 是否阻止程序启动。'
+    if str(exc)=='Panel unavailable' or getattr(exc,'winerror',None) in (10013,10048):
+        return '本机面板无法打开。请先退出其他 CP33 Watch 窗口，再打开程序。'
+    if getattr(exc,'cp33_test_step',''):
+        return '请换用另一款浏览器再做自检。仍不通过时，点“查看解决办法”。'
+    return '运行中断，请先查看小芒订单。点“解决办法”查找对应步骤。反馈时可附上错误类型 '+type(exc).__name__+'。'
 
 def review_current(state,revision):
     return bool(revision is not None and state.get('setup_revision')==revision and
@@ -184,7 +209,7 @@ def review_current(state,revision):
 def window(args):
     import tkinter as tk
     from tkinter import messagebox,ttk
-    from wizard import Guide,OPTIONS
+    from wizard import Guide,OPTIONS,open_help
     import ctypes
     try:ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:pass
@@ -328,6 +353,7 @@ def window(args):
     def feedback():
         import webbrowser
         webbrowser.open('https://github.com/29551noname-code/CP33-Watch/issues/new?template=bug.yml')
+    tk.Button(links,text='解决办法',command=open_help,fg=ink,bg=bg,relief='flat',cursor='hand2').pack(side='left')
     tk.Button(links,text='反馈问题',command=feedback,fg=ink,bg=bg,relief='flat',cursor='hand2').pack(side='left',padx=8)
     if (ASSETS/'licenses').is_dir():
         tk.Button(links,text='开源许可',command=lambda:os.startfile(str(ASSETS/'licenses')),

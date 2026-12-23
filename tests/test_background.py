@@ -1,9 +1,11 @@
 """Local-only tests for background operation and per-source scheduling."""
 import unittest
+import json
+import threading
 import tempfile
 from pathlib import Path
 from unittest.mock import Mock,patch
-from concurrent.futures import Future
+from concurrent.futures import Future,ThreadPoolExecutor
 import watch as w
 from background import Browser,TrialDirectory,open_missing,deadline
 from rules import URL,period
@@ -114,6 +116,92 @@ class Background(unittest.TestCase):
         c._get_ok=Mock()
         self.assertFalse(c.navigate('a',URL['xm']))
         c._get_ok.assert_not_called()
+    def mock_browser(self):
+        c=Browser.__new__(Browser)
+        c.trial=None
+        c.restore_lock=threading.RLock()
+        c.home='home'
+        c.tabs=set()
+        c.pipe=Mock()
+        c.targets=Mock(return_value=[{'targetId':'home'}])
+        return c
+    def test_manual_open_binds_only_new_official_tabs(self):
+        for key in ('guideRoute','orders'):
+            with self.subTest(key=key),patch('background.write') as write:
+                c=self.mock_browser()
+                tabs={key:'missing-'+key,'xm':'product'}
+                # A user's unrelated tab with the right URL is not our target.
+                c.targets.return_value.append({'targetId':'unowned','url':URL[key]})
+                c.pipe.call.return_value={'targetId':'manual'}
+                c.show(key,tabs)
+                c.pipe.call.assert_called_once_with('Target.createTarget',{'url':URL[key],'background':False},timeout=12)
+                self.assertEqual(tabs,{key:'manual','xm':'product'})
+                self.assertIn('manual',c.tabs)
+                write.assert_called_once_with('tabs.json',json.dumps(tabs,indent=2))
+                c.pipe.call.return_value={'targetInfo':{'url':URL[key]}}
+                c.show(key,tabs)
+                c.pipe.call.assert_called_with('Target.activateTarget',{'targetId':'manual'})
+                self.assertEqual(write.call_count,1)
+    @patch('background.write')
+    def test_uncertain_or_failed_manual_open_preserves_binding(self,write):
+        c=self.mock_browser()
+        tabs={'guideRoute':'original'}
+        c.tabs.add('original')
+        c.pipe.call.return_value=None
+        for rows in ([],[{'targetId':'original'}],[{}]):
+            c.targets.return_value=rows
+            c.show('guideRoute',tabs)
+            c.pipe.call.assert_called_once_with('Target.getTargetInfo',{'targetId':'original'})
+            c.pipe.call.reset_mock()
+        c.targets.return_value=[{'targetId':'home'}]
+        c.show('guideRoute',tabs)
+        c.pipe.call.assert_called_with('Target.createTarget',{'url':URL['guideRoute'],'background':False},timeout=12)
+        self.assertEqual(tabs,{'guideRoute':'original'})
+        write.assert_not_called()
+    @patch('background.write')
+    def test_manual_open_preserves_login_cashier_and_other_pages(self,write):
+        c=self.mock_browser()
+        c.tabs.add('bound')
+        for key in ('guideRoute','orders'):
+            tabs={key:'bound'}
+            for route in ('login','cashier','good-detail/other'):
+                c.pipe.call.reset_mock()
+                c.pipe.call.return_value={'targetInfo':{'url':'https://m.ecom.mgtv.com/'+route}}
+                c.show(key,tabs)
+                self.assertEqual([x.args[0] for x in c.pipe.call.call_args_list],
+                                 ['Target.getTargetInfo','Target.activateTarget'])
+            c.pipe.call.reset_mock()
+            c.pipe.call.return_value={'targetInfo':{'url':'https://example.org/'}}
+            c.show(key,tabs)
+            c.pipe.call.assert_called_once_with('Target.getTargetInfo',{'targetId':'bound'})
+            self.assertEqual(tabs,{key:'bound'})
+        write.assert_not_called()
+    @patch('background.write')
+    def test_manual_and_background_restore_share_one_binding(self,write):
+        c=self.mock_browser()
+        tabs={'guideRoute':'missing-guideRoute'}
+        creating,waiting,released=(threading.Event() for _ in range(3))
+        def create(url,background):
+            creating.set()
+            self.assertTrue(released.wait(3))
+            c.targets.return_value.append({'targetId':'manual'})
+            return 'manual'
+        c._create=Mock(side_effect=create)
+        def restore():
+            waiting.set()
+            return open_missing(c,tabs,'guideRoute',Mock())
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            clicked=pool.submit(c.show,'guideRoute',tabs)
+            try:
+                self.assertTrue(creating.wait(3))
+                worker=pool.submit(restore)
+                self.assertTrue(waiting.wait(3))
+            finally:released.set()
+            clicked.result(timeout=3)
+            self.assertFalse(worker.result(timeout=3))
+        c._create.assert_called_once_with(URL['guideRoute'],False)
+        self.assertEqual(tabs,{'guideRoute':'manual'})
+        write.assert_called_once_with('tabs.json',json.dumps(tabs,indent=2))
     def test_missing_tab_only(self):
         c=Mock()
         c.targets.return_value=[]

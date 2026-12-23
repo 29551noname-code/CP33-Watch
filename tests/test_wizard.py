@@ -119,6 +119,26 @@ class GuideTest(unittest.TestCase):
             (main.STATE/'order-attempt.lock').touch()
             self.assertFalse(main.review_current(ready,5))
 
+    def test_help_opens_the_readme_only_on_request(self):
+        with patch('wizard.webbrowser.open') as browser:
+            self.g.update({'setup_step':'viewer','automatic':'预选页还没完整显示'})
+            browser.assert_not_called()
+            self.g.help.invoke()
+            browser.assert_called_once_with('https://github.com/29551noname-code/CP33-Watch#help')
+            self.actions['approve'].assert_not_called()
+
+    def test_errors_give_a_step_and_do_not_repeat_private_messages(self):
+        import main
+        for exc,expected in ((PermissionError('sample-private-value'),'下载文件夹'),
+                             (FileNotFoundError('sample-private-value'),'全部解压'),
+                             (TimeoutError('sample-private-value'),'网络'),
+                             (RuntimeError('Notification window failed'),'提醒窗口')):
+            exc.cp33_test_step='模拟 12 月 26 日购票'
+            text=main.describe(exc)
+            self.assertIn(expected,text)
+            self.assertIn('模拟 12 月 26 日购票',text)
+            self.assertNotIn('sample-private-value',text)
+
     def test_read_only(self):
         self.g.second.invoke()
         self.actions['start'].assert_called_once_with('read','auto')

@@ -8,6 +8,11 @@ INK='#123f3b'
 TEXT='#385754'
 DARK='#124b42'
 REVIEW_NOTE='已核实一位预选观演人，全部订单为空。启用后只尝试提交一次，确认待付款后会弹窗，由你付款。其他平台仅提醒。'
+HELP_URL='https://github.com/29551noname-code/CP33-Watch#help'
+
+def open_help():
+    webbrowser.open(HELP_URL)
+
 OPTIONS={'自动选择':'auto','Microsoft Edge':'edge','Google Chrome':'chrome'}
 
 class Guide:
@@ -49,8 +54,13 @@ class Guide:
         self.first.pack(fill='x',pady=(5,3))
         self.second=tk.Button(self.buttons,relief='flat',fg=INK,bg='#dfede8',pady=7,cursor='hand2')
         self.second.pack(fill='x',pady=(3,0))
-        self.alt=tk.Button(self.area,relief='flat',fg=TEXT,bg=BG,activebackground=BG,cursor='hand2')
-        self.alt.pack(pady=(5,0))
+        links=tk.Frame(self.area,bg=BG)
+        links.pack(pady=(5,0))
+        self.alt=tk.Button(links,relief='flat',fg=TEXT,bg=BG,activebackground=BG,cursor='hand2')
+        self.alt.pack(side='left')
+        self.help=tk.Button(links,text='查看解决办法',command=open_help,relief='flat',
+                            fg='#16634f',bg=BG,activebackground=BG,cursor='hand2')
+        self.help.pack(side='left',padx=(8,0))
         self.start()
 
     def set_page(self,phase,n,title,body,note,first,second,alt=None):
@@ -115,6 +125,8 @@ class Guide:
         stage=state.get('setup_step')
         if stage not in ('login','viewer','ready','locked'):return
         message=state.get('orders' if stage=='login' else 'automatic','')
+        if stage=='locked' and not state.get('checkout') and state.get('orders'):
+            message=state['orders']
         if not manual:
             self.revision=state.get('setup_revision')
             count=state.get('setup_rechecks',0)
@@ -132,20 +144,20 @@ class Guide:
                 ready=stage=='ready'
                 self.phase='ready' if ready else 'checking'
                 self.first.configure(state='normal' if ready else 'disabled')
-                self.labels['note'].set(REVIEW_NOTE if ready else '暂时无法确认，已暂停启用。'+message)
+                self.labels['note'].set(REVIEW_NOTE if ready else '确认已暂停。'+message)
                 return
         if self.phase==stage:
             if stage!='ready':self.labels['note'].set(message)
             return
         console=('返回控制台，保持当前状态',self.actions['console'])
         if stage=='login':
-            self.set_page('login',2,'在专用浏览器登录小芒',
-                '打开小芒订单页，在官网完成登录。看到“全部”订单后回到此窗口，点击下方的“已登录”。请勿发送手机号、证件号或验证码。',message,
+            self.set_page('login',2,'核对小芒登录和订单',
+                '在小芒登录，点订单页上方的“全部”。看到“没有相关订单”后，切回浏览器里的实时面板，再点下方“已登录，检查订单”。',message,
                 ('打开小芒登录与订单',lambda:self.actions['show']('orders')),
                 ('已登录，检查订单',self.actions['recheck']),console)
         elif stage=='viewer':
             self.set_page('viewer',3,'核对一位预选观演人',
-                '在小芒预选页核对并保存一位观演人。完成后回到这里复查。若商品下架或暂未开放预选，请保留监测窗口等待。',message,
+                '在小芒保存一位观演人。看到“已预选”后，点浏览器上方的“CP33 · 实时余票监测”，再回这里点“预选已保存，重新核验”。',message,
                 ('打开小芒预选页',self.inspect_viewer),
                 ('预选已保存，重新核验',self.verify_viewer),console)
         elif stage=='locked':

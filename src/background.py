@@ -1,6 +1,7 @@
 """Operate only an app-owned Chromium profile. No external browser service."""
 import json, os, re, time, subprocess, threading
 from concurrent.futures import Future
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -122,6 +123,7 @@ class Browser:
         self.tabs=set()
         self.sessions={}
         self.attach_lock=threading.Lock()
+        self.restore_lock=threading.RLock()
         self.process=None
         self.pipe=connect_profile(self.profile) if not trial else None
         if not self.pipe:
@@ -231,16 +233,27 @@ class Browser:
     def show(self,key,tabs):
         """Only called from an explicit local click in the Windows controller."""
         if self.trial or key not in ('home','orders','xm','guideRoute'):return
-        tid=self.home if key=='home' else tabs.get(key)
-        url=(self.info(tid) or {}).get('url','')
         if key=='home':
-            if url!=self.landing:self.home=self._create(self.landing,False)
+            tid=self.home
+            if (self.info(tid) or {}).get('url')!=self.landing:self.home=self._create(self.landing,False)
             else:
                 self.pipe.call('Target.activateTarget',{'targetId':tid})
                 self.pipe.call('Page.reload',session=self._attach(tid))
-        elif urlsplit(url).hostname=='m.ecom.mgtv.com':
-            self.pipe.call('Target.activateTarget',{'targetId':tid})
-        else:self._create(URL[key],False)
+            return
+        # The watcher may be restoring this very tab while the wizard opens it.
+        with self.restore_lock:
+            tid=tabs.get(key)
+            if not tid:return
+            page=self.info(tid)
+            if not page and key in ('guideRoute','orders'):
+                if _missing(self,tid):
+                    _bind(tabs,key,self._create(URL[key],False))
+                return
+            # A login or cashier may have replaced the original page. Never navigate it.
+            url=urlsplit((page or {}).get('url',''))
+            if url.scheme=='https' and url.netloc=='m.ecom.mgtv.com':
+                self.pipe.call('Target.activateTarget',{'targetId':tid})
+            elif key=='xm':self._create(URL[key],False)
 
     def close_tab(self,tid):
         if tid not in self.tabs:return False
@@ -259,17 +272,24 @@ class Browser:
             except subprocess.TimeoutExpired:
                 raise BrowserError('本机模拟浏览器未按时退出，请稍候重试自检或换一个浏览器。') from None
 
-def open_missing(c,tabs,k,check,save=None):
-    check()
+def _missing(c,tid):
+    # A failed lookup alone is ambiguous during a navigation.
     current=c.targets()
-    if not current or any(row.get('targetId')==tabs[k] for row in current):return False
-    check()
-    target=c.new_tab(URL[k],background=True)
+    return bool(current) and all(row.get('targetId') and row['targetId']!=tid for row in current)
+
+def _bind(tabs,k,target,save=None):
     if not target:return False
     tabs[k]=target
     if save:save(tabs)
     else:write('tabs.json',json.dumps(tabs,indent=2))
     return True
+
+def open_missing(c,tabs,k,check,save=None):
+    with c.restore_lock if isinstance(c,Browser) else nullcontext():
+        check()
+        if not _missing(c,tabs[k]):return False
+        check()
+        return _bind(tabs,k,c.new_tab(URL[k],background=True),save)
 
 def deadline(start,seconds,now=None):
     if now is None:now=time.time()

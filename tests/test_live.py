@@ -313,6 +313,110 @@ class Worker(unittest.TestCase):
             rev=r.state['setup_revision']
         r.od.attempt.assert_not_called()
 
+    def test_manual_tab_binding_and_diagnostic_persist_until_recheck(self):
+        import threading
+        r=self.r
+        r.authorization=threading.Event()
+        r.od.reference=''
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        r.od.refresh=Mock(side_effect=['viewerMultiple','a'*64,'empty'])
+        r.od.viewer='missing-guideRoute'
+        r.od.orders='missing-orders'
+        msg=r.prepare(self.d)
+        self.assertIn('多位观演人',msg)
+        self.assertEqual(r.prepare(dict(self.d,preset=False)),msg)
+        self.assertEqual(r.prepare(self.d),msg)
+        r.od.refresh.assert_called_once_with('guideRoute','reference')
+        r.recheck_setup()
+        r.prepare(self.d)
+        r.od.refresh.assert_called_with('orders','empty')
+        self.assertEqual(r.setup_step(),'ready')
+        self.assertFalse(r.check_problem)
+        self.assertFalse(r.enabled())
+
+    def test_incomplete_viewer_is_rechecked_only_locally(self):
+        r=self.r
+        self.c.evaluate.side_effect=['loading','loading','a'*64]
+        with patch.object(w.order.time,'sleep'):
+            self.assertEqual(r.od.js('guideRoute','reference',wait=8),'a'*64)
+        self.c.navigate.assert_not_called()
+        r.od.attempt.assert_not_called()
+
+    def test_check_diagnostics_never_echo_page_text(self):
+        r=self.r
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        for code,meaning in (('loading','完整显示'),('viewerFormat','格式'),('viewerUnset','没有保存'),
+                             ('blocked','验证'),('unsafe sample','无法确认')):
+            r.od.reference=''
+            r.x_ready=0
+            r.od.refresh=Mock(return_value=code)
+            text=r.prepare(self.d)
+            self.assertIn(meaning,text)
+            self.assertNotIn('unsafe sample',text)
+            self.assertEqual(r.setup_step(),'viewer')
+            self.assertFalse(r.acquire(self.d))
+
+    def test_orders_failure_is_not_reported_as_a_viewer_error(self):
+        r=self.r
+        r.od.reference=''
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        r.od.refresh=Mock(side_effect=['a'*64,'loading'])
+        text=r.prepare(self.d)
+        self.assertIn('订单页',text)
+        self.assertEqual(r.state['orders'],text)
+        self.assertEqual(r.setup_step(),'login')
+        self.assertFalse(r.od.reference)
+        self.assertFalse(r.acquire(self.d))
+
+    def test_new_order_during_precheck_disables_submission(self):
+        r=self.r
+        r.od.reference=''
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        r.od.refresh=Mock(side_effect=['a'*64,'existing'])
+        self.assertIn('订单列表非空',r.prepare(self.d))
+        self.assertFalse(r.enabled())
+        self.assertEqual(r.setup_step(),'locked')
+        self.assertFalse(r.acquire(self.d))
+
+    def test_precheck_login_is_reported_as_login(self):
+        r=self.r
+        r.od.reference=''
+        r.od.precheck=w.order.Order.precheck.__get__(r.od)
+        r.od.refresh=Mock(return_value='login')
+        with self.assertRaises(w.LoginRequired) as err:r.prepare(self.d)
+        r.issue('xm',err.exception,True)
+        self.assertEqual(r.setup_step(),'login')
+        self.assertIn('登录',r.state['orders'])
+
+    def test_wait_for_background_and_strip_login_tracking(self):
+        r=self.r
+        self.c.info.side_effect=lambda k:{'url':w.URL[k]+'?from=login'}
+        self.c.evaluate.side_effect=[None,None,100,101,'empty']
+        with patch.object(w.order.time,'sleep'):
+            self.assertEqual(r.od.refresh('orders','empty'),'empty')
+        self.c.navigate.assert_called_once_with('orders',w.URL['orders'])
+
+    def test_visible_or_changed_page_never_navigates(self):
+        r=self.r
+        self.c.evaluate.return_value=None
+        with patch.object(w.order.time,'monotonic',side_effect=[0,2]):
+            with self.assertRaisesRegex(w.order.CheckFailed,'预选页仍在前台'):
+                r.od.refresh('guideRoute','reference')
+        self.c.info.side_effect=lambda k:{'url':w.URL[k]+'/other'}
+        with self.assertRaisesRegex(w.order.CheckFailed,'订单页已切换'):
+            r.od.refresh('orders','empty')
+        self.c.navigate.assert_not_called()
+
+    def test_new_order_tab_also_used_for_receipt(self):
+        r=self.r
+        r.od.orders='old'
+        r.od.js=Mock(return_value='empty')
+        r.od.refresh=Mock(return_value='empty')
+        self.c.evaluate.return_value=True
+        with patch.object(r,'receipt_result') as result:r.poll_receipt()
+        r.od.refresh.assert_called_once_with('orders','receipt')
+        result.assert_called_once_with('empty')
+
     def test_guide_missing_information_and_restart(self):
         self.r.x_orders=0
         self.assertEqual(self.r.setup_step(),'login')

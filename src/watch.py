@@ -113,6 +113,7 @@ class Live:
         self.x_old=None
         self.x_ready=0
         self.x_review_blocked=False
+        self.check_problem=''
         self.x_orders=0
         self.x_entry=0
         self.x_auto='等候核验'
@@ -122,7 +123,7 @@ class Live:
         self.started={}
         self.reopened={}
         self.jobs={}
-        self.restore_lock=threading.Lock()
+        self.restore_lock=c.restore_lock if isinstance(c,Browser) else threading.Lock()
         self.pool=None
         self.last_valid={}
         self.local_dirty=False
@@ -437,9 +438,14 @@ class Live:
 
     def ordercheck(self,refresh=True):
         self.ensure('orders')
-        if self.read('orders',IDLE) is not True:raise Pause('订单页在前台，等待切回后台')
+        self.od.orders=self.tabs['orders']
+        if not refresh and self.read('orders',IDLE) is not True:raise Pause('订单页在前台，请切回实时面板')
         try:
             result=self.od.refresh(self.od.orders,'empty') if refresh else self.od.js(self.od.orders,'empty',wait=5)
+        except order.LoginExpired as e:raise LoginRequired(str(e)) from None
+        except order.CheckFailed as e:
+            self.ensure('orders')
+            raise Pause(str(e)) from None
         except order.StopOrder:
             self.ensure('orders')
             raise BadRead('订单列表暂时无法刷新')
@@ -452,11 +458,12 @@ class Live:
             if result=='existing' and self.od.js(self.od.orders,'receipt',wait=1)=='pending':
                 self.follow_order('pending')
                 return
-            self.state['orders']='列表非空，已禁止自动提交'
+            self.state['orders']='订单列表非空，已禁止自动提交。请先核对小芒订单。'
             self.held=True
             self.hold_reason='订单非空，核实后才能继续'
             self.alert('orders-used','小芒订单列表非空，已禁止自动提交，请查看小芒。')
         elif result=='login':raise LoginRequired('小芒需要登录，请在专用浏览器完成')
+        elif result=='blocked':raise Pause('订单页有弹窗或验证，请处理后切回实时面板。')
         else:raise BadRead('订单状态待核验')
         self.next['orders']=time.time()+daily('orders')
         self.ok('orders')
@@ -524,25 +531,30 @@ class Live:
             self.od.reference=''
             self.x_ready=0
             return '小芒已下架，重新上架后核验预选人，哪天可买就选哪天'
+        if self.check_problem and self.x_ready<0 and time.time() < -self.x_ready:
+            return self.check_problem
         if d.get('preset') is not True:
             self.x_ready=min(self.x_ready,0)
             self.od.reference=''
-            return '重开后需核对预选观演人，暂不能提交'
+            return '商品页未显示“已设置”。请确认预选已保存，再切回实时面板复查。'
         if not self.x_orders or time.time()-self.x_orders>2100:
             return '订单列表待刷新，暂不能提交'
         if not self.od.reference or time.time()-self.x_ready>=1800:
             self.background_page('guideRoute')
             self.ensure('guideRoute')
             self.ensure('orders')
-            if self.x_ready<0 and time.time() < -self.x_ready:
-                return '观演人核对暂未通过'
             try:
                 self.od.reference=''
+                # The wizard may have opened a missing observer tab since startup.
+                self.od.viewer,self.od.orders=self.tabs['guideRoute'],self.tabs['orders']
                 self.od.precheck()
+                self.check_problem=''
                 self.x_ready=self.x_orders=time.time()
                 self.next['orders']=time.time()+1800
                 self.state['orders']=stamp()+' · 预选人已核实，全部订单为空'
-            except order.ViewerChanged as e:
+            except order.LoginExpired as e:
+                raise LoginRequired(str(e)) from None
+            except (order.ViewerChanged,order.ExistingOrder) as e:
                 self.held=True
                 self.hold_reason=str(e)
                 self.x_ready=0
@@ -552,12 +564,19 @@ class Live:
                 self.state['orders']=self.hold_reason
                 log(self.hold_reason)
                 return self.hold_reason
-            except order.StopOrder:
+            except order.StopOrder as e:
                 self.od.reference=''
                 self.x_ready=-(time.time()+60)
                 self.ensure('guideRoute')
                 self.ensure('orders')
-                return '未通过观演人与订单核验，不能自动提交'
+                # Keep only fixed local explanations, including throughout the cooldown.
+                self.check_problem=str(e) if isinstance(e,order.CheckFailed) else '请核对预选和订单后复查。'
+                if isinstance(e,order.CheckFailed) and e.page=='订单页':
+                    self.x_orders=0
+                    self.state['orders']=self.check_problem
+                    if self.next['orders']!=float('inf'):self.next['orders']=time.time()+60
+                log('小芒核验暂停 · '+self.check_problem)
+                return self.check_problem
         if not self.enabled():return '核验通过 · 请回到向导确认是否启用自动提交'
         return '小芒已就绪 · 任一天可买就提交 1 张，付款由你完成'
 
@@ -699,6 +718,7 @@ class Live:
             self.health()
             if not self.cashier and not self.confirmed and self.receipt_checks<6 and order.LOCK.exists():
                 if self.od.js(self.target,'outcome')=='paymentPage':self.checkout_progress('cashier')
+            self.od.orders=self.tabs['orders']
             if not self.c.info(self.od.orders):
                 if self.reopened.get('orders',0)>time.time():raise BadRead()
                 if not open_missing(self.c,self.tabs,'orders',self.check):raise BadRead()
@@ -707,7 +727,7 @@ class Live:
                 self.wait(.6)
             # Never refresh a page in use or one that asks for verification.
             if order.at(self.od.page(self.od.orders),'/login'):result='login'
-            elif order.isorders(self.od.page(self.od.orders)):
+            elif order.at(self.od.page(self.od.orders),'/order-list'):
                 current=self.od.js(self.od.orders,'receipt')
                 if current in ('login','blocked'):result=current
                 elif self.read('orders',IDLE) is not True:result='busy'
@@ -844,6 +864,7 @@ class Live:
             return
         if k=='orders':
             self.x_orders=0
+            if why=='订单状态待核验':why='订单页尚未显示“全部”或“没有相关订单”。请在小芒核对后切回实时面板。'
             self.state['orders']=why
             self.state['automatic']='小芒订单核验中断，暂不能提交'
         else:
@@ -913,6 +934,7 @@ class Live:
             self.x_ready=0
             self.od.reference=''
             self.state['setup_rechecks']=self.state.get('setup_rechecks',0)+1
+            self.check_problem=''
             self.state['automatic']='正在重新核对预选人和订单'
         if not self.x_orders and self.next['orders']!=float('inf'):
             self.next['orders']=time.time()
@@ -976,7 +998,7 @@ class Live:
                             self.state['orders']='订单状态未确认'
                             self.alert('exception','小芒下单流程异常，请立即查看小芒订单。已停止自动提交。')
                             self.next['xm']=float('inf')
-                        else:self.issue(k,'读取异常 '+type(e).__name__)
+                        else:self.issue(k,'页面读取中断。请检查专用浏览器有无弹窗，再切回实时面板。错误类型 '+type(e).__name__)
                     if self.end_now:raise Done()
                     if self.tracking or order.LOCK.exists():break
                     if k!='xm' or self.local_dirty or self.fail.get(k) or self.held or time.time()-last_save>4:

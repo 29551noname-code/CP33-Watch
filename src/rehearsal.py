@@ -188,6 +188,53 @@ def check_product_styles(c,tab,job):
     assert job.xread()['state']=='entry'
     return True
 
+def check_viewer_guards(c,job):
+    """Probe synthetic cards only. No changes to the selected viewer or order tabs."""
+    assert isinstance(c,LocalOnly) and job.od.day==26
+    tab=c.new_tab(w.URL['guideRoute'])
+    assert c.local_url(tab)==w.URL['guideRoute'].replace(ORIGIN,c.here,1)
+    def show(html):
+        assert c.evaluate(tab,"document.getElementById('app').innerHTML="+json.dumps(html)+";true") is True
+    name='<div class="item-line">观演人：测试甲</div>'
+    card='<div class="item-line">身份证：11*************22</div>'
+    assert name+card in GUIDE
+    expected=job.od.reference
+    assert w.order.valid_ref(expected)
+    c.evaluate(tab,"window.guardClicks=0;document.addEventListener('click',()=>window.guardClicks++,true)")
+    for html in (GUIDE,GUIDE.replace('：',':'),GUIDE.replace(name+card,card+name).replace('：',' '),
+                 GUIDE+'<div hidden>'+GUIDE+'</div>'):
+        show(html)
+        assert job.od.js(tab,'reference')==expected
+    for html,result in (
+        ('<div class="presets-viewer"></div>','loading'),
+        (GUIDE.replace('已预选',''),'loading'),
+        (GUIDE.replace(card,''),'loading'),
+        (GUIDE.replace('测试甲',''),'loading'),
+        (GUIDE.replace('已预选','未预选'),'viewerUnset'),
+        (GUIDE+GUIDE,'viewerMultiple'),
+        (GUIDE.replace(card,card+name+card),'viewerMultiple'),
+        (GUIDE.replace('观演人：','观演人错误：'),'viewerFormat'),
+        (GUIDE.replace('观演人：','观演人'),'viewerFormat'),
+        (GUIDE.replace('测试甲','测*甲'),'viewerFormat'),
+        (GUIDE.replace('11*************22','1***************2'),'viewerFormat'),
+        (GUIDE.replace('身份证','护照'),'viewerFormat'),
+        (GUIDE.replace(card,'</div><div class="spec-info">'+card),'viewerFormat')):
+        show(html)
+        assert job.od.js(tab,'reference')==result,result
+    show(GUIDE.replace(card,''))
+    c.evaluate(tab,"setTimeout(()=>{document.getElementById('app').innerHTML="+json.dumps(GUIDE)+"},100);true")
+    assert job.od.js(tab,'reference',wait=4)==expected
+    show(GUIDE.replace('测试甲','测试·甲'))
+    dotted=job.od.js(tab,'reference')
+    assert w.order.valid_ref(dotted) and dotted!=expected
+    c.evaluate(tab,"history.replaceState(null,'','/order-confirm');document.title='确认订单'")
+    show(CONFIRM.replace('测试甲','测试·甲')+SUBMIT)
+    assert job.od.js(tab,'review')=='viewer'
+    with patch.object(job.od,'reference',dotted):
+        assert job.od.js(tab,'review')=='verified'
+    assert c.evaluate(tab,'window.guardClicks')==0
+    return True
+
 def check_order_guards(c,job):
     """Only a fresh localhost fixture, after the original end-to-end assertions."""
     assert isinstance(c,LocalOnly) and job.od.day==26
@@ -291,10 +338,11 @@ def run(day, kind="auto"):
         assert counts==dict(entry=1,day=1,confirm=1,submit=1,pay=0)
         assert srv.reads==4 and job.confirmed=='pending'
         assert not job.acquire(dict(state='entry',kind='buy',idle=True,preset=True,hidden=True,stamp=4))
+        viewers=check_viewer_guards(c,job) if day==26 else None
         guards=check_order_guards(c,job) if day==26 else None
         result=dict(mode='本地模拟，不代表真实订单',available=[26,27] if day==26 else [27],chosen_day=day,time=w.stamp(),steps=steps,waiting_cycles=waits,
           receipt=['empty','empty','pending','pending'],counts=counts,urgent_reminder=True,reading_continues=True,order_guards=guards,
-          clicks_before_approval=0,stock_styles=styles,informational_notice=c.evaluate(tabs['xm'],'window.notices'))
+          clicks_before_approval=0,stock_styles=styles,viewer_guards=viewers,informational_notice=c.evaluate(tabs['xm'],'window.notices'))
     print(json.dumps(result,ensure_ascii=False))
     return result
 

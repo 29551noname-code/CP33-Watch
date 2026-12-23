@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: 程序版本、Windows 版本和浏览器
-      placeholder: "例如 1.0.1，Windows 11 x64，Edge，单文件版"
+      placeholder: "例如 1.0.4，Windows 11，Edge，单文件版"
     validations:
       required: true
   - type: dropdown
@@ -21,7 +21,9 @@ body:
       options:
         - 下载、解压或启动
         - 本机模拟自检
-        - 登录或预选
+        - 第 2 步登录和订单
+        - 第 3 步预选观演人
+        - 第 4 步确认或按钮变灰
         - 余票监测和页面更新
         - 确认或查单
         - 提醒窗口或声音
@@ -32,8 +34,8 @@ body:
     id: problem
     attributes:
       label: 你做了什么，原本希望发生什么，实际看到了什么
-      description: 请给出大致时间、平台和提示文字。如果方便，可附上遮住隐私后的截图。
-      placeholder: "例如下午 3 点打开小芒，面板的进程时间在变化，但上次成功时间一直不变。"
+      description: 写下大致时间、平台、按钮名和程序的提示文字。不需要发截图。
+      placeholder: "例如下午 3 点在第 3 步点“预选已保存，重新核验”，提示“预选页还没完整显示已预选信息”。已切回实时面板。"
     validations:
       required: true
   - type: checkboxes

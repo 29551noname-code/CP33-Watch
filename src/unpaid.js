@@ -45,8 +45,9 @@
     }
     return !e.hasAttribute('aria-labelledby')&&![...e.querySelectorAll('*')].some(unsafe);
   }
+  const viewerName=s=>s.length>=2&&s.length<=12&&/^[\u3400-\u9fff]+(?:·[\u3400-\u9fff]+)*$/.test(s);
   const signature=async (name,id)=>{
-    if(!/^[\u3400-\u9fff·]{2,12}$/.test(name)||!/^\d{1,8}[*＊]{2,}[0-9Xx]{2,8}$/.test(id)||id.replace(/[*＊]/g,'').length<4)return '';
+    if(!viewerName(name)||!/^\d{1,8}[*＊]{2,}\d{1,7}[\dXx]$/.test(id)||id.replace(/[*＊]/g,'').length<4)return '';
     const input=salt+'|'+name+'|'+id.toUpperCase().replace(/[*＊]+/,'*');
     const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
     return Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
@@ -92,12 +93,30 @@
   if(action==='reference'){
     const query=new URLSearchParams(location.search);
     if(path!=='/grab-guide'||query.getAll('goods_id').join()!=='279514'||query.getAll('act_id').join()!=='1096')return 'wrong';
-    const v=single('.presets-viewer');
-    if(!v)return 'loading';
-    const lines=list('.spec-info .item-line',v).map(txt);
-    if(txt(single('.presets-ok .text',v))!=='已预选'||lines.length!==2||!lines[0].startsWith('观演人')||!lines[1].startsWith('身份证'))return 'viewer';
-    const value=await signature(lines[0].split(/[：:]/).pop(),lines[1].split(/[：:]/).pop());
-    return value||'viewer';
+    const cards=list('.presets-viewer');
+    if(cards.length>1)return 'viewerMultiple';
+    if(!cards.length)return 'loading';
+    const v=cards[0],badges=list('.presets-ok .text',v);
+    if(badges.length>1)return 'viewerFormat';
+    const mark=txt(badges[0]);
+    if(/^(?:未预选|暂未预选|尚未预选|未设置|暂无预选观演人)$/.test(mark||txt(v)))return 'viewerUnset';
+    if(!mark)return 'loading';
+    if(mark!=='已预选')return 'viewerFormat';
+    // On a restored session the card, badge and two values can render separately.
+    // Preserve label separators. Never combine fields from different viewer blocks.
+    const rows=list('.spec-info .item-line',v);
+    const lines=rows.map(e=>e.innerText.trim());
+    if(lines.length<2||lines.some(s=>!s||/^(?:观演人(?:姓名)?|身份证(?:号(?:码)?)?)\s*[：:]?$/.test(s)))return 'loading';
+    const names=lines.map(s=>s.match(/^观演人(?:姓名)?(?:\s*[：:]\s*|\s+)(.+)$/)).filter(Boolean);
+    const ids=lines.map(s=>s.match(/^身份证(?:号(?:码)?)?(?:\s*[：:]\s*|\s+)(.+)$/)).filter(Boolean);
+    if(names.length>1||ids.length>1)return 'viewerMultiple';
+    if(lines.length!==2||names.length!==1||ids.length!==1||
+       rows[0].closest('.spec-info')!==rows[1].closest('.spec-info'))return 'viewerFormat';
+    const addr=location.href,prior=v.innerText;
+    const value=await signature(names[0][1],ids[0][1]);
+    if(!value)return 'viewerFormat';
+    if(location.href!==addr||single('.presets-viewer')!==v||v.innerText!==prior)return 'loading';
+    return value;
   }
   if(!/^[a-f0-9]{64}$/.test(reference||''))return 'viewer';
   if(action==='open'){
@@ -168,7 +187,7 @@
   const cards=[...body.matchAll(/\d{1,8}[*＊]{2,}[0-9xX]{2,8}/g)].filter(m=>m[0].length>=13||/身份证|证件/.test(body.slice(Math.max(0,m.index-18),m.index)));
   if(cards.length!==1)return 'viewer';
   const before=body.slice(Math.max(0,cards[0].index-85),cards[0].index);
-  const names=before.split(/[\s：:,，|/（）()·•]+|观演人|观众|入场人|身份证号?|姓名|证件号码?/g).filter(x=>/^[\u3400-\u9fff]{2,12}$/.test(x));
+  const names=before.split(/[\s：:,，|/（）()•]+|观演人|观众|入场人|身份证号?|姓名|证件号码?/g).filter(viewerName);
   let same=false;
   for(const name of new Set(names)){
     if((await signature(name,cards[0][0]))===reference){same=true;break;}
